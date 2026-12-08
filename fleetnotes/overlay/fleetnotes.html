@@ -11,11 +11,14 @@
   The notes move from right to left, one after another and without end: each one with its whole
   "who · what" sentence on one line (never cut: the ticker gives each note the width it needs) and
   its state below; between notes, a diamond on a dark background. If all of them together do not
-  fill the strip they come round again, so there is never a gap. The anonymous fleet header
-  ("FIRSTMATE · 7 crewmates · 1 waiting") stays fixed on the left and the text passes behind it.
+  fill the strip they come round again, so there is never a gap. The anonymous fleet header stays
+  fixed on the left and the text passes behind it: with one harness, its name ("FIRSTMATE ·
+  7 crewmates · 1 waiting", "CLAUDE CODE · 2 sessions"); with several, "AGENTS · 7 at work ·
+  1 waiting", and each note names its harness after its state (unless its sentence already does).
   Every 5 s it reads two public files from its own folder:
     notes.json  the captain's notes (fleetnotes add|pin|rm|...)        — fleetnotes-notes.v1
-    fleet.json  public projection of the fleet (fleetnotes fleet watch) — fleetnotes-feed.v1
+    fleet.json  public projection of the fleet (fleetnotes fleet watch) — fleetnotes-feed.v2
+                (a fleetnotes-feed.v1 feed, from fleetnotes 0.2, still draws: as Firstmate's)
   New notes and changes of state or age enter with the next note, without jumps: the one already
   crossing the strip finishes crossing. A captain's temporary note that expires (the overlay's own
   clock expires it; it is still in notes.json) also finishes crossing, leaving no gap.
@@ -29,8 +32,9 @@
   Cost: only transform is animated (compositor animations, in 1 px steps so the text stays sharp);
   JavaScript works once per note that enters, never per frame.
   ?speed=N  speed in pixels per second (20-240, 60 by default: 1 px per frame at 60 fps).
-  ?lang=es  every visible text in Spanish ("El secondmate de Driftwood", "espera al capitán"); without
-            it, or with any other value, English. The data and the feed stay the same.
+  ?lang=es  every visible text in Spanish ("El secondmate de Driftwood", "espera al capitán",
+            "Codex en Herdr"); without it, or with any other value, English. The data and the feed
+            stay the same.
 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -243,46 +247,60 @@
 
   // Every text the stream shows, in its language: English, or Spanish with ?lang=es.
   // phrase: the feed's closed vocabulary -> the phrase the stream shows; step: a validation step;
-  // secondmate: what replaces the feed's fixed "Secondmate of " before a project (fleetnotes-feed.v1).
+  // secondmate: what replaces the feed's fixed "Secondmate of " before a project; inHerdr and
+  // agentInHerdr: what replace the fixed words of a Herdr session ("Codex in Herdr", "an agent in Herdr").
+  // firstmateStuck: the problem phrase of a Firstmate task, whose firstmate looks into it.
   const TEXTS = {
     en: {
       phrase: {
-        running:       { ship: 'building', scout: 'researching', _: 'working' },
+        running:       { ship: 'building', scout: 'researching', session: 'running', _: 'working' },
         validating:    'validating',
         needs_captain: 'waiting on the captain',
-        problem:       'stuck · firstmate is on it',
+        problem:       'stuck',
         paused:        'paused',
         done:          'done!'
       },
+      firstmateStuck: 'stuck · firstmate is on it',
       step: { review: 'review', test: 'tests', lint: 'lint', docs: 'docs',
               push: 'push', pr: 'PR', ci: 'CI', rebase: 'rebase' },
       secondmate: 'Secondmate of ',
+      inHerdr: ' in Herdr',
+      agentInHerdr: 'an agent in Herdr',
       idle: 'a crewmate at work',
       captain: "captain's note",
       justNow: 'just now',
       ago: age => age + ' ago',
+      agents: 'AGENTS',
+      atWork: n => n + ' at work',
       crew: n => n + (n > 1 ? ' crewmates' : ' crewmate'),
+      sessions: n => n + (n > 1 ? ' sessions' : ' session'),
       waiting: n => n + ' waiting',
       stuck: n => n + ' stuck',
       short: null
     },
     es: {
       phrase: {
-        running:       { ship: 'construyendo', scout: 'investigando', _: 'trabajando' },
+        running:       { ship: 'construyendo', scout: 'investigando', session: 'en marcha', _: 'trabajando' },
         validating:    'validando',
         needs_captain: 'espera al capitán',
-        problem:       'atascado · lo revisa firstmate',
+        problem:       'atascado',
         paused:        'en pausa',
         done:          '¡listo!'
       },
+      firstmateStuck: 'atascado · lo revisa firstmate',
       step: { review: 'revisión', test: 'tests', lint: 'lint', docs: 'docs',
               push: 'push', pr: 'PR', ci: 'CI', rebase: 'rebase' },
       secondmate: 'El secondmate de ',
+      inHerdr: ' en Herdr',
+      agentInHerdr: 'un agente en Herdr',
       idle: 'un crewmate en marcha',
       captain: 'nota del capitán',
       justNow: 'ahora',
       ago: age => 'hace ' + age,
+      agents: 'AGENTES',
+      atWork: n => n + ' en marcha',
       crew: n => n + (n > 1 ? ' crewmates' : ' crewmate'),
+      sessions: n => n + (n > 1 ? ' sesiones' : ' sesión'),
       waiting: n => n + (n > 1 ? ' esperan' : ' espera'),
       stuck: n => n + (n > 1 ? ' atascados' : ' atascado'),
       // the longer words leave less room for the counts: one more, shorter header for huge ones
@@ -292,10 +310,20 @@
   const LANG = params.get('lang') === 'es' ? 'es' : 'en';
   const T = TEXTS[LANG];
   const FEED_SECONDMATE = 'Secondmate of ';   // the feed's own words (fleet.SECONDMATE_PREFIX), never translated there
+  const FEED_IN_HERDR = ' in Herdr';           // and fleet.HERDR_SUFFIX
+  const FEED_AGENT_IN_HERDR = 'an agent in Herdr';   // and fleet.HERDR_AGENT_TEXT
   const PHRASE = T.phrase;
   const STEP = T.step;
   document.documentElement.lang = LANG;
   const RANK = { needs_captain: 1, problem: 2, done: 3, validating: 4, running: 5, paused: 6 };
+  // The feed's harnesses ("sources", "harness"): their names, never translated, in the header and
+  // after a note's state. The orchestrators count crewmates; Claude Code and Herdr, loose sessions.
+  const HARNESS = {
+    infinitary: { title: 'INFINITARY', name: 'Infinitary', crew: true },
+    firstmate:  { title: 'FIRSTMATE', name: 'Firstmate', crew: true },
+    claude:     { title: 'CLAUDE CODE', name: 'Claude Code', crew: false },
+    herdr:      { title: 'HERDR', name: 'Herdr', crew: false }
+  };
   const BROKEN = { broken: true };   // the file is there but cannot be read
 
   const board = document.getElementById('board');
@@ -363,8 +391,9 @@
   }
 
   function fleetView(feed, now) {
-    const none = { notes: [], summary: null };
-    if (!feed || feed === BROKEN || feed.schema !== 'fleetnotes-feed.v1') return none;
+    const none = { notes: [], summary: null, sources: null };
+    const v1 = feed && feed !== BROKEN && feed.schema === 'fleetnotes-feed.v1';
+    if (!v1 && (!feed || feed === BROKEN || feed.schema !== 'fleetnotes-feed.v2')) return none;
     const generated = time(feed.generated);
     const age = generated === null ? NaN : (now - generated) / 1000;
     if (!(age >= 0 && age <= STALE_SECONDS)) return none;
@@ -373,12 +402,18 @@
       .filter(n => isObject(n) && has(RANK, n.state) && isText(n.project))
       .filter(n => n.state !== 'done' || recentlyDone(n));
     usable.sort((a, b) => (RANK[a.state] - RANK[b.state]) || ((time(b.changed) || 0) - (time(a.changed) || 0)));
-    return { notes: usable, summary: isObject(feed.summary) ? feed.summary : null };
+    // A v1 feed has no "sources" nor "harness": only Firstmate wrote one.
+    if (v1) return { notes: usable.map(n => Object.assign({}, n, { harness: 'firstmate' })),
+                     summary: isObject(feed.summary) ? feed.summary : null, sources: ['firstmate'] };
+    const sources = (Array.isArray(feed.sources) ? feed.sources : [])
+      .filter((h, i, all) => has(HARNESS, h) && all.indexOf(h) === i);
+    return { notes: usable, summary: isObject(feed.summary) ? feed.summary : null, sources };
   }
 
-  // Header: anonymous counts of the whole fleet (also the tasks shown without a name).
+  // Header: anonymous counts of the whole fleet (also the tasks and sessions shown without a name),
+  // under the name of its one harness, or AGENTS for several.
   // Variants from the longest to the shortest: the first that fits is used.
-  function headerVariants(sm) {
+  function headerVariants(sm, sources) {
     if (!sm) return null;
     const total = ['running', 'validating', 'needs_captain', 'problem', 'paused']
       .reduce((acc, k) => acc + count(sm[k]), 0);
@@ -386,8 +421,12 @@
     const waiting = count(sm.needs_captain), stuck = count(sm.problem);
     const lines = words => [waiting && words.waiting(waiting), stuck && words.stuck(stuck)].filter(Boolean);
     const attn = lines(T);
-    const variants = [{ crew: T.crew(total), attn }, { crew: total + ' crew', attn }];
-    if (T.short) variants.push({ crew: total + ' crew', attn: lines(T.short) });
+    const one = sources && sources.length === 1 ? HARNESS[sources[0]] : null;
+    const title = one ? one.title : T.agents;
+    const counts = !one ? [T.atWork(total), String(total)] : one.crew ? [T.crew(total), total + ' crew']
+      : [T.sessions(total), String(total)];
+    const variants = counts.map(crew => ({ title, crew, attn }));
+    if (T.short) variants.push({ title, crew: counts[1], attn: lines(T.short) });
     return variants;
   }
 
@@ -398,8 +437,25 @@
     return project && who === FEED_SECONDMATE + project ? T.secondmate + project : who;
   }
 
-  function metaFor(n, now) {
-    let phrase = PHRASE[n.state];
+  // What it does: the label, a Herdr session's fixed words in the overlay's language, or "at work".
+  function whatFor(n) {
+    if (!isText(n.label)) return T.idle;
+    const label = squash(n.label);
+    if (n.label_from !== 'harness') return label;
+    if (label === FEED_AGENT_IN_HERDR) return T.agentInHerdr;
+    return label.endsWith(FEED_IN_HERDR) ? label.slice(0, -FEED_IN_HERDR.length) + T.inHerdr : label;
+  }
+
+  // With several harnesses, the state names the note's, unless its sentence already does.
+  function metaFor(n, now, sources) {
+    const meta = stateFor(n, now);
+    const several = sources && sources.length > 1;
+    return several && has(HARNESS, n.harness) && n.label_from !== 'harness'
+      ? meta + ' · ' + HARNESS[n.harness].name : meta;
+  }
+
+  function stateFor(n, now) {
+    let phrase = n.state === 'problem' && n.harness === 'firstmate' ? T.firstmateStuck : PHRASE[n.state];
     if (typeof phrase === 'object') phrase = has(phrase, n.kind) ? phrase[n.kind] : phrase._;
     if (n.state === 'validating') {
       if (Number.isInteger(n.total) && n.total > 0 && Number.isInteger(n.position)) {
@@ -426,14 +482,14 @@
       id: uniqueId('m:' + (isText(m.key) ? m.key : i)),
       cls: 'note kind-manual' + (m.pinned === true ? ' pinned' : ''),
       who: null, text: squash(m.text), meta: T.captain, dot: false });
+    const f = fleetView(fleet, now);
     const theirs = (n, i) => ({
       id: uniqueId('f:' + (isText(n.key) ? n.key : i)), cls: 'note state-' + n.state,
       who: whoFor(n),
-      text: isText(n.label) ? squash(n.label) : T.idle,
-      meta: metaFor(n, now), dot: true });
-    const f = fleetView(fleet, now);
+      text: whatFor(n),
+      meta: metaFor(n, now, f.sources), dot: true });
     const items = own.notes.map(mine).concat(f.notes.map(theirs));
-    return { head: headerVariants(f.summary), items, expired: own.expired.map(mine) };
+    return { head: headerVariants(f.summary, f.sources), items, expired: own.expired.map(mine) };
   }
 
   function el(tag, cls, text) {
@@ -448,7 +504,7 @@
     head.classList.toggle('on', Boolean(variants));   // visible first: a hidden one measures 0
     for (const v of variants || []) {
       head.textContent = '';
-      head.append(el('div', 'title', 'FIRSTMATE'), el('div', 'crew', v.crew));
+      head.append(el('div', 'title', v.title), el('div', 'crew', v.crew));
       for (const line of v.attn) head.append(el('div', 'attn', line));
       if (head.scrollWidth <= HEAD_MAX) break;
     }

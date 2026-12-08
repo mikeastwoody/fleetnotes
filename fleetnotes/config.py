@@ -2,7 +2,8 @@
 
 The file is ``$FLEETNOTES_CONFIG``, else ``$XDG_CONFIG_HOME/fleetnotes/config.toml``
 (``~/.config/fleetnotes/config.toml``). Without it the captain's notes work
-with the defaults below and the fleet feed is off::
+with the defaults below, and the fleet feed reads the agent harnesses found on
+this computer but publishes nothing until the rules file allows a project::
 
     output_dir = "~/.local/share/fleetnotes/public"  # the overlay's two JSON files
     state_dir  = "~/.local/state/fleetnotes"         # lock, salt, private copy of `off`
@@ -13,12 +14,16 @@ with the defaults below and the fleet feed is off::
     host = "127.0.0.1"
     port = 8765
 
-    [fleet]                    # optional: what your Firstmate crew is doing
-    firstmate_home = ""        # empty: the fleet feed is off
+    [fleet]                    # optional: what your coding agents are doing
+    sources = ["auto"]         # or some of "infinitary", "firstmate", "claude", "herdr"
+    infinitary_command = ""    # empty: infinitary-axi on PATH or inside Infinitary.app
+    firstmate_home = ""        # empty: Firstmate is not read
+    claude_command = ""        # empty: claude on PATH or in its usual folders
+    herdr_command = ""         # empty: herdr on PATH or in its usual folders
     refresh_seconds = 60       # 5-90
     snapshot_timeout = 45      # 5-60
 
-    [[fleet.remotes]]          # up to 4 other machines, read over ssh
+    [[fleet.remotes]]          # up to 4 other machines' Firstmate homes, read over ssh
     name = "Studio Mac"        # public: the overlay shows "Studio Mac: <project>"
     host = "studio"            # an ssh destination or ~/.ssh/config alias
     home = "/Users/you/firstmate"
@@ -46,6 +51,9 @@ FLEET_MAX_SECONDS = {"refresh_seconds": 90, "snapshot_timeout": 60}
 ``refresh_seconds`` and a read gives up after ``snapshot_timeout`` (plus a few
 seconds to stop the view), so a feed is replaced before 90 + 60 + ~6 s."""
 MAX_REMOTES = 4
+FLEET_SOURCES = ("infinitary", "firstmate", "claude", "herdr")
+"""The agent harnesses the fleet feed can read, one adapter each (fleetnotes.harness)."""
+FLEET_COMMANDS = ("infinitary_command", "claude_command", "herdr_command")
 _SSH_HOST_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._@-]{0,252}")
 
 
@@ -68,21 +76,26 @@ class Remote:
 
 @dataclass
 class FleetConfig:
-    """[fleet]: the optional Firstmate feed.
+    """[fleet]: the optional fleet feed, what your coding agents are doing.
 
-    ``fleetnotes fleet watch`` reads the fleet only through Firstmate's
-    read-only view ``<firstmate_home>/bin/fm-fleet-snapshot.sh`` (also for
-    each local secondmate home and each ``remotes`` entry, over ssh) every
-    ``refresh_seconds``, giving up on the whole read after ``snapshot_timeout``.
+    ``fleetnotes fleet watch`` reads the harnesses of ``sources`` every
+    ``refresh_seconds``, each only with its own read-only command, all of
+    them giving up together after ``snapshot_timeout``. ``["auto"]`` reads
+    every harness found on this computer. Each harness has its command or
+    home here, empty to find it: ``infinitary_command`` (``infinitary-axi``),
+    ``firstmate_home`` (Firstmate's view ``bin/fm-fleet-snapshot.sh``, also
+    for each local secondmate home and each ``remotes`` entry, over ssh; not
+    found while empty), ``claude_command`` (``claude agents --json``) and
+    ``herdr_command`` (``herdr api snapshot``).
     """
+    sources: list[str] = field(default_factory=lambda: ["auto"])
+    infinitary_command: str = ""
     firstmate_home: str = ""
+    claude_command: str = ""
+    herdr_command: str = ""
     refresh_seconds: float = 60.0
     snapshot_timeout: float = 45.0
     remotes: list[Remote] = field(default_factory=list)
-
-    @property
-    def enabled(self) -> bool:
-        return bool(self.firstmate_home)
 
 
 @dataclass
@@ -232,11 +245,20 @@ def _merge_fleet(target: FleetConfig, data: object, warn, env: Mapping[str, str]
         warn("[fleet] must be a table — using defaults")
         return
     for key, value in data.items():
-        if key == "firstmate_home":
+        if key == "sources":
+            names = value if isinstance(value, list) else None
+            if (not names or not all(isinstance(n, str) for n in names)
+                    or not set(names) <= {"auto", *FLEET_SOURCES} or ("auto" in names and len(names) > 1)):
+                warn(f'[fleet] sources must be ["auto"] or a list from {list(FLEET_SOURCES)} — using ["auto"]')
+                continue
+            target.sources = list(dict.fromkeys(names))
+        elif key in ("firstmate_home", *FLEET_COMMANDS):
             if isinstance(value, str) and value.isprintable():
-                target.firstmate_home = _expand(value.strip(), env, base) if value.strip() else ""
+                setattr(target, key, _expand(value.strip(), env, base) if value.strip() else "")
+            elif key == "firstmate_home":
+                warn("[fleet] firstmate_home must be a path (empty: Firstmate is not read) — not read")
             else:
-                warn("[fleet] firstmate_home must be a path (empty turns the feed off) — feed off")
+                warn(f"[fleet] {key} must be a path (empty finds the command) — finding it")
         elif key in FLEET_MAX_SECONDS:
             top = FLEET_MAX_SECONDS[key]
             if (isinstance(value, (int, float)) and not isinstance(value, bool)

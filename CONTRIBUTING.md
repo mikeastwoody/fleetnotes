@@ -14,13 +14,13 @@ Thanks for taking a look. fleetnotes is a small personal project: I read issues 
 python3 -m unittest discover -s tests -t . -v
 ```
 
-The suite writes only to temporary folders and never reads your real config. The overlay tests drive a headless Chrome or Chromium and are skipped when none is found; set `CHROME_BIN` to point at one. On Linux CI, `FLEETNOTES_CHROME_ARGS=--no-sandbox` passes extra flags.
+The suite writes only to temporary folders and never reads your real config or runs a real agent harness: every harness command in it is a stand-in script. The overlay tests drive a headless Chrome or Chromium and are skipped when none is found; set `CHROME_BIN` to point at one. On Linux CI, `FLEETNOTES_CHROME_ARGS=--no-sandbox` passes extra flags.
 
 ## Style
 
 - Code, comments, messages and docs are in English.
-- Keep functions small and the behaviour deterministic. No network access except the ssh read of a configured remote machine.
-- Messages and logs name rules and counts, never the text that was blocked, task ids or paths.
+- Keep functions small and the behaviour deterministic. No network access except the ssh read of a configured remote machine. A harness is read only with its own read-only command, never by opening its files.
+- Messages and logs name rules and counts, never the text that was blocked, task or session ids or paths.
 - Test fixtures use made-up names only: no real projects, hosts, paths, people or tokens.
 
 ## Sign-off

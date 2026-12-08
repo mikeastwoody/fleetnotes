@@ -31,7 +31,8 @@ sys.path.insert(0, PACKAGE_ROOT)
 import fleetnotes.cli
 from fleetnotes import __version__
 from fleetnotes.config import FleetConfig, Remote, defaults
-from fleetnotes.fleet import FleetRead, SnapshotError, validate_feed, watch
+from fleetnotes.fleet import SourceRead, validate_feed, watch
+from fleetnotes.harness.firstmate import FleetRead, parse_fleet
 from fleetnotes.notes import MANUAL_SCHEMA, NoteStore, iso_utc
 from tests.test_fleetnotes import FLEET, RULES_TEXT, make_snapshot  # fixtures only, no TestCase
 
@@ -136,19 +137,27 @@ class CliProcessTest(unittest.TestCase):
         self.assertEqual(self.cli().returncode, 2)           # a command is required
         self.assertEqual(self.cli("add", "x", "--for", "soon").returncode, 2)
 
-    def test_the_fleet_needs_a_config(self):
+    def test_the_fleet_needs_a_harness(self):
+        # Every harness command set to one that is not there, so no harness this
+        # computer may have is found (or read).
+        config = os.path.join(self.home, ".config", "fleetnotes", "config.toml")
+        os.makedirs(os.path.dirname(config))
+        with open(config, "w", encoding="utf-8") as f:
+            f.write('[fleet]\ninfinitary_command = "~/missing"\nclaude_command = "~/missing"\n'
+                    'herdr_command = "~/missing"\n')
         watched = self.cli("fleet", "watch", "--once")
         self.assertEqual(watched.returncode, 2)
-        self.assertIn("The fleet feed is off: set fleet.firstmate_home in the config", watched.stdout)
+        self.assertIn("No agent harness found: set fleet.sources, or a harness's command or "
+                      "fleet.firstmate_home, in the config", watched.stdout)
         planned = self.cli("fleet", "plan")
         self.assertEqual(planned.returncode, 2)
-        self.assertIn("The fleet feed is off", planned.stderr)
+        self.assertIn("No agent harness found", planned.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.public, "fleet.json")))
 
     def test_plan_ids_refused_on_air(self):
         refused = self.cli("fleet", "plan", "--ids", FLEETNOTES_ON_AIR="1")
         self.assertEqual(refused.returncode, 1)
-        self.assertIn("On air: task ids are not printed", refused.stderr)
+        self.assertIn("On air: task and session ids are not printed", refused.stderr)
 
     def test_a_broken_or_missing_config_exits_2(self):
         with open(os.path.join(self.home, "broken.toml"), "w", encoding="utf-8") as f:
@@ -189,6 +198,15 @@ def fresh_fleet():
     return snapshot
 
 
+def firstmate_read(*args, **kwargs):
+    """What the Firstmate adapter makes of a fresh fleet view (fleet read faked)."""
+    return [parse_fleet(FleetRead(fresh_fleet()))]
+
+
+def unread_firstmate(*args, **kwargs):
+    return [SourceRead("firstmate", error="the fleet view exited with code 1")]
+
+
 class WatchTest(unittest.TestCase):
     """fleetnotes.fleet.watch with the fleet read faked."""
 
@@ -200,7 +218,7 @@ class WatchTest(unittest.TestCase):
         os.makedirs(os.path.dirname(self.store.rules_path))
         with open(self.store.rules_path, "w", encoding="utf-8") as f:
             f.write(RULES_TEXT)
-        self.fleet = FleetConfig(firstmate_home="/opt/fm/main",
+        self.fleet = FleetConfig(sources=["firstmate"], firstmate_home="/opt/fm/main",
                                  remotes=[Remote("Studio Mac", "studio", "/opt/fm/studio")])
         self.snapshot = fresh_fleet()
         self.reads = []
@@ -209,9 +227,9 @@ class WatchTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def read(self, home, timeout, should_stop, remotes=()):
-        self.reads.append((home, timeout, list(remotes)))
-        return FleetRead(self.snapshot)
+    def read(self, fleet, timeout, should_stop):
+        self.reads.append((fleet.firstmate_home, timeout, list(fleet.remotes)))
+        return [parse_fleet(FleetRead(self.snapshot))]
 
     def log(self, tag, line):
         self.logs.append((tag, line))
@@ -230,8 +248,8 @@ class WatchTest(unittest.TestCase):
         validate_feed(feed)
         self.assertEqual(len(feed["notes"]), 5)
         self.assertEqual([tag for tag, _ in self.logs], ["OK", "PUB", "OK"])
-        self.assertEqual(self.logs[0][1], "fleet watch: every 60s · main home and its secondmates · "
-                                          "remotes: Studio Mac")
+        self.assertEqual(self.logs[0][1], "fleet watch: every 60s · sources (fleet.sources): "
+                                          "Firstmate (main home and its secondmates; remotes: Studio Mac)")
         self.assertTrue(self.logs[1][1].startswith("Published: 5 notes · "), self.logs[1][1])
         self.assertEqual(self.logs[2], ("OK", "Stopped"))
         for tag, line in self.logs:  # counts and rule names only
@@ -260,7 +278,7 @@ class WatchTest(unittest.TestCase):
     def test_a_stop_during_the_read_publishes_no_outcome(self):
         def read(*args, **kwargs):
             self.reads.append(args)
-            return FleetRead(self.snapshot)
+            return [parse_fleet(FleetRead(self.snapshot))]
 
         code = watch(self.store, self.fleet, should_stop=lambda: bool(self.reads), read=read, log=self.log)
         self.assertEqual(code, 0)
@@ -268,22 +286,22 @@ class WatchTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.store.feed_path))
         self.assertEqual(self.logs[-2:], [("OK", "Feed removed"), ("OK", "Stopped")])
 
-    def test_a_disabled_feed_returns_2_without_reading(self):
-        code = watch(self.store, FleetConfig(), read=self.read, log=self.log)
+    def test_no_harness_found_returns_2_without_reading(self):
+        missing = os.path.join(self.tmp.name, "missing")  # every command set to one that is not there
+        nothing = FleetConfig(infinitary_command=missing, claude_command=missing, herdr_command=missing)
+        code = watch(self.store, nothing, read=self.read, log=self.log)
         self.assertEqual(code, 2)
         self.assertEqual(self.reads, [])
-        self.assertEqual(self.logs, [("WRN", "The fleet feed is off: set fleet.firstmate_home in the config")])
+        self.assertEqual(self.logs, [("WRN", "No agent harness found: set fleet.sources, or a harness's "
+                                             "command or fleet.firstmate_home, in the config")])
 
     def test_failed_reads_are_logged_as_warnings_without_their_text(self):
-        def broken(*args, **kwargs):
-            raise SnapshotError("the fleet view exited with code 1")
-
         def crashing(*args, **kwargs):
             raise RuntimeError("kumquat in a traceback")
 
-        self.assertEqual(watch(self.store, self.fleet, once=True, read=broken, log=self.log), 0)
-        self.assertEqual(self.logs[1], ("WRN", "Could not read the fleet: the fleet view exited with code 1. "
-                                               "Keeping the last feed; the overlay hides it after 180 s"))
+        self.assertEqual(watch(self.store, self.fleet, once=True, read=unread_firstmate, log=self.log), 0)
+        self.assertEqual(self.logs[1], ("WRN", "Could not read the fleet: Firstmate: the fleet view exited "
+                                               "with code 1. Keeping the last feed; the overlay hides it after 180 s"))
         self.logs.clear()
         self.assertEqual(watch(self.store, self.fleet, once=True, read=crashing, log=self.log), 0)
         self.assertEqual(self.logs[1], ("WRN", "Could not refresh: RuntimeError"))
@@ -304,7 +322,7 @@ class PlanTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         root = self.tmp.name
         self.cfg = defaults(os.path.join(root, "config", "config.toml"), {"HOME": os.path.join(root, "home")})
-        self.cfg.fleet = FleetConfig(firstmate_home="/opt/fm/main")
+        self.cfg.fleet = FleetConfig(sources=["firstmate"], firstmate_home="/opt/fm/main")
         self.store = NoteStore(os.path.join(root, "public"), os.path.join(root, "config", "rules.conf"),
                                os.path.join(root, "state"))
         os.makedirs(os.path.dirname(self.store.rules_path))
@@ -316,7 +334,7 @@ class PlanTest(unittest.TestCase):
 
     def plan(self, ids, on_air, read):
         out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(fleetnotes.cli, "read_fleet", read), \
+        with mock.patch.object(fleetnotes.cli, "read_sources", read), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = fleetnotes.cli.cmd_plan(self.store, argparse.Namespace(ids=ids), self.cfg, on_air=on_air)
         return code, out.getvalue(), err.getvalue()
@@ -327,11 +345,11 @@ class PlanTest(unittest.TestCase):
 
         code, out, err = self.plan(True, lambda: True, must_not_read)
         self.assertEqual(code, 1)
-        self.assertIn("On air: task ids are not printed", err)
+        self.assertIn("On air: task and session ids are not printed", err)
         self.assertEqual(out, "")
 
     def test_plan_prints_the_feed_without_ids(self):
-        code, out, err = self.plan(False, lambda: True, lambda *a, **k: FleetRead(fresh_fleet()))
+        code, out, err = self.plan(False, lambda: True, firstmate_read)
         self.assertEqual(code, 0, err)
         self.assertIn("Would publish to", out)
         self.assertIn("FIRSTMATE · 6 crewmates · 1 waiting · 1 stuck", out)
@@ -341,19 +359,17 @@ class PlanTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.store.feed_path))   # a preview publishes nothing
 
     def test_plan_ids_off_air_names_the_tasks(self):
-        code, out, err = self.plan(True, lambda: False, lambda *a, **k: FleetRead(fresh_fleet()))
+        code, out, err = self.plan(True, lambda: False, firstmate_read)
         self.assertEqual(code, 0, err)
-        self.assertIn("Private list with task ids", err)
+        self.assertIn("Private list with task and session ids", err)
         for task in FLEET:
             self.assertIn(task["id"], out)
 
     def test_a_failed_read_exits_1(self):
-        def broken(*args, **kwargs):
-            raise SnapshotError("the fleet view exited with code 1")
-
-        code, out, err = self.plan(False, lambda: False, broken)
+        code, out, err = self.plan(False, lambda: False, unread_firstmate)
         self.assertEqual(code, 1)
-        self.assertIn("Could not read the fleet: the fleet view exited with code 1", err)
+        self.assertIn("Firstmate: unread — the fleet view exited with code 1", err)
+        self.assertIn("Could not read the fleet: Firstmate: the fleet view exited with code 1", err)
 
 
 if __name__ == "__main__":

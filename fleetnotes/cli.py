@@ -1,4 +1,4 @@
-"""fleetnotes — sticky notes for your stream, and what your Firstmate crew is doing.
+"""fleetnotes — sticky notes for your stream, and what your coding agents are doing.
 
 Captain's notes (public: they go on stream):
     fleetnotes add "Chat: what is a crewmate?"          # temporary, 30 min
@@ -9,18 +9,21 @@ Captain's notes (public: they go on stream):
     fleetnotes serve                                    # the overlay, for a browser source
 
 Fleet notes (optional; rules in a private file, nothing is published without it):
-    fleetnotes fleet allow lighthouse "Lighthouse"   # project folder -> public name
+    fleetnotes fleet allow lighthouse "Lighthouse"   # project (folder, repository, key) -> public name
     fleetnotes fleet deny lighthouse
-    fleetnotes fleet label <task-id> "live notes"    # what it does, approved
-    fleetnotes fleet unlabel <task-id>
+    fleetnotes fleet label <id> "live notes"         # what a task or session does, approved
+    fleetnotes fleet unlabel <id>
     fleetnotes fleet plan                            # what would be published; writes nothing
-    fleetnotes fleet plan --ids                      # + task ids (private: never on stream)
+    fleetnotes fleet plan --ids                      # + task and session ids (private: never on stream)
     fleetnotes fleet watch                           # keep fleet.json fresh until Ctrl-C
 
-Each fleet note says who and what: "Lighthouse · <what>", "Secondmate of
-Driftwood · <what>" or "Studio Mac: Harbor · <what>". "What" is the task's
-label, or else its backlog title, cleaned. Secondmate homes come from the
-main home; other machines from [[fleet.remotes]] in the config (read over ssh).
+The fleet is read from each agent harness found on this computer (or those of
+fleet.sources): Infinitary's task board, Firstmate's fleet view (its home,
+secondmate homes and [[fleet.remotes]] over ssh), Claude Code's sessions and
+Herdr's agent panes. Each fleet note says who and what: "Lighthouse · <what>",
+"Secondmate of Driftwood · <what>" or "Studio Mac: Harbor · <what>". "What" is
+the approved label, else a task's title, cleaned, or a session's harness
+("Claude Code", "Codex in Herdr").
 
 Every text passes the blocklist (credentials, money, clients, paths, emails,
 links, the config's blocked_phrases and the rules file's block lines).
@@ -43,9 +46,10 @@ from typing import Callable, Sequence
 from fleetnotes import __version__
 from fleetnotes.config import Config, ConfigError, load_config
 from fleetnotes.fleet import (
-    PUBLISHED, SnapshotError, apply_rules_now, build_feed, header_text, note_text, read_fleet,
-    sources_text, watch,
+    HARNESS_NAMES, NO_SOURCE, PUBLISHED, SnapshotError, apply_rules_now, build_feed, header_text, note_text,
+    sources_text, view_lines, views_text, watch,
 )
+from fleetnotes.harness import read_sources, selected, selected_text
 from fleetnotes.notes import (
     DEFAULT_NOTE_MINUTES, LABEL_MAX, MAX_NOTE_MINUTES, NOTE_MAX, PROJECT_MAX, NoteStore, PublicTextError,
     parse_iso, visible_manual,
@@ -222,7 +226,7 @@ def cmd_allow(store: NoteStore, args, cfg: Config) -> int:
 
 def cmd_deny(store: NoteStore, args, cfg: Config) -> int:
     if store.deny_project(args.project):
-        ok(f"Project '{args.project}' removed from the list: its tasks only count in the header.")
+        ok(f"Project '{args.project}' removed from the list: its tasks and sessions only count in the header.")
         after_rules_change(store)
     else:
         warn(f"'{args.project}' was not on the list.")
@@ -236,28 +240,30 @@ def cmd_label(store: NoteStore, args, cfg: Config) -> int:
         fail(f"Label refused: {e}")
         return 1
     ok(f"Label saved: \"{label}\". It shows at the watcher's next refresh, "
-       "once it is checked to hold no task's id.")
+       "once it is checked to hold no task's or session's id.")
     after_rules_change(store)
     return 0
 
 
 def cmd_unlabel(store: NoteStore, args, cfg: Config) -> int:
     if store.remove_label(args.task):
-        ok("Label removed: the task shows with its cleaned title again (or 'a crewmate at work').")
+        ok("Label removed: it shows with its cleaned title again (a session: its harness; "
+           "or 'a crewmate at work').")
         after_rules_change(store)
     else:
-        warn("That task had no label.")
+        warn("That task or session had no label.")
     return 0
 
 
 def cmd_plan(store: NoteStore, args, cfg: Config, on_air: Callable[[], bool] = env_on_air) -> int:
     fleet = cfg.fleet
     if args.ids and on_air():
-        fail("On air: task ids are not printed (your terminal may be on screen). "
+        fail("On air: task and session ids are not printed (your terminal may be on screen). "
              "Use 'fleet plan' without --ids, or wait until you are off air.")
         return 1
-    if not fleet.enabled:
-        fail("The fleet feed is off: set fleet.firstmate_home in the config.")
+    names, auto = selected(fleet)
+    if not names:
+        fail(NO_SOURCE + ".")
         return 2
     rules = store.load_rules()
     print("fleetnotes fleet plan — preview: writes and publishes nothing")
@@ -272,24 +278,25 @@ def cmd_plan(store: NoteStore, args, cfg: Config, on_air: Callable[[], bool] = e
     if store.read_manual()[0]:
         warn("The board is off (fleetnotes off): nothing is published right now.")
 
-    remotes = ", ".join(r.name for r in fleet.remotes) or "none"
-    print(f"Reading the fleet with {short(fleet.firstmate_home)}/bin/fm-fleet-snapshot.sh --json "
-          f"(and its secondmates; remotes: {remotes}) ...", flush=True)
+    print(f"Sources ({'auto: found on this computer' if auto else 'fleet.sources'}): "
+          f"{selected_text(fleet)}. Reading ...", flush=True)
+    reads = read_sources(fleet, fleet.snapshot_timeout)
+    for read in reads:
+        name = HARNESS_NAMES[read.harness]
+        if read.error:
+            warn(f"{name}: unread — {read.error}")
+            continue
+        extra = f" · {views_text(read.views)}" if any(v.origin != "main" for v in read.views) else ""
+        print(f"  {name}: {len(read.items)} task(s) or session(s){extra}")
+        for line in view_lines(read.views):  # a remote's configured name is public; its host is not printed
+            print(f"    {line}")
     try:
-        read = read_fleet(fleet.firstmate_home, fleet.snapshot_timeout, remotes=fleet.remotes)
-        result = build_feed(read.main, rules, store.salt(), extra=read.extra, unread=read.unread())
+        result = build_feed(reads, rules, store.salt())
     except SnapshotError as e:
         fail(f"Could not read the fleet: {e}")
         return 1
     feed = result.feed
     print(f"Fleet read: {feed['generated']} · sources: {sources_text(result.read, result.unread)}")
-    for st in read.statuses:
-        if st.origin == "remote":  # its configured name is public; its host is not printed
-            print(f"  {st.place}: " + (f"unread ({st.error})" if st.error else "read"))
-    failed_homes = [st for st in read.statuses if st.origin == "secondmate" and st.error]
-    for error in sorted({st.error for st in failed_homes}):
-        n = sum(st.error == error for st in failed_homes)
-        print(f"  {n} secondmate home(s) unread: {error}")
 
     if rules.publishing:
         print(f"Would publish to {short(store.feed_path)}:")
@@ -299,22 +306,22 @@ def cmd_plan(store: NoteStore, args, cfg: Config, on_air: Callable[[], bool] = e
     print(json.dumps(feed, ensure_ascii=False, indent=2))
 
     print("As the overlay would draw it (a continuous ticker, right to left):")
-    print(f"  {header_text(feed['summary']) or '(no header)'}")
+    print(f"  {header_text(feed['summary'], feed['sources']) or '(no header)'}")
     if not feed["notes"]:
         print("  (no fleet notes)")
     for note in feed["notes"]:
-        sentence, state = note_text(note)
-        origin = {"label": "label", "title": "title"}.get(note["label_from"], "no text")
+        sentence, state = note_text(note, feed["sources"])
+        origin = {"label": "label", "title": "title", "harness": "harness"}.get(note["label_from"], "no text")
         print(f"  {sentence}  — {state}  [{origin}]")
 
-    print("Decisions per task (no ids):")
+    print("Decisions per task or session (no ids):")
     for reason, n in result.counts().most_common():
         print(f"  {n:>3}  {reason}")
     for detail in sorted({d.detail for d in result.decisions if d.detail}):
         print(f"       · {detail}")
 
     if args.ids:
-        warn("Private list with task ids: do not show it on stream.")
+        warn("Private list with task and session ids: do not show it on stream.")
         for d in sorted(result.decisions, key=lambda d: (d.reason != PUBLISHED, d.reason, d.source, d.task_id)):
             where = f"[{d.source}] " if d.source else ""
             print(f"  {where}{d.task_id or '(no id)':<40} {d.reason}" + (f" — {d.detail}" if d.detail else ""))
@@ -349,7 +356,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="fleetnotes",
         description="Sticky notes for your stream: the captain's notes and, optionally, "
-                    "what your Firstmate crew is doing.",
+                    "what your coding agents are doing.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__.split("\n", 2)[2],
     )
@@ -384,25 +391,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=None, help="port (default: serve.port, 8765)")
     p.set_defaults(func=cmd_serve)
 
-    fleet = sub.add_parser("fleet", help="the optional Firstmate feed").add_subparsers(
+    fleet = sub.add_parser("fleet", help="the optional feed of your coding agents").add_subparsers(
         dest="fleet_command", required=True, metavar="ACTION")
     p = fleet.add_parser("allow", help="allow a project under a public name")
-    p.add_argument("project", help="the project's folder name (e.g. lighthouse)")
+    p.add_argument("project", help="the project's folder, repository or key (e.g. lighthouse)")
     p.add_argument("name", nargs="+", help=f"public name (up to {PROJECT_MAX} characters)")
     p.set_defaults(func=cmd_allow)
     p = fleet.add_parser("deny", help="remove a project from the list")
     p.add_argument("project")
     p.set_defaults(func=cmd_deny)
-    p = fleet.add_parser("label", help="what a task does, in public (else its cleaned title)")
-    p.add_argument("task", help="task id")
+    p = fleet.add_parser("label", help="what a task or session does, in public (else its cleaned title)")
+    p.add_argument("task", help="task or session id (see 'fleet plan --ids')")
     p.add_argument("label", nargs="+", help=f"label (up to {LABEL_MAX} characters)")
     p.set_defaults(func=cmd_label)
-    p = fleet.add_parser("unlabel", help="remove a task's label")
+    p = fleet.add_parser("unlabel", help="remove a task's or session's label")
     p.add_argument("task")
     p.set_defaults(func=cmd_unlabel)
     p = fleet.add_parser("plan", help="what would be published now, writing nothing")
     p.add_argument("--ids", action="store_true",
-                   help="add the task ids (private; refused while FLEETNOTES_ON_AIR=1)")
+                   help="add the task and session ids (private; refused while FLEETNOTES_ON_AIR=1)")
     p.set_defaults(func=cmd_plan)
     p = fleet.add_parser("watch", help="refresh fleet.json every fleet.refresh_seconds until stopped")
     p.add_argument("--once", action="store_true", help="refresh once and exit (keeps the file)")
