@@ -1,6 +1,7 @@
 """Tests for the fleet feed's privacy filter, task titles made public,
 secondmate homes and remote machines, the rules file, the captain's notes and
-the read of Firstmate's view (fleetnotes.notes, fleetnotes.fleet).
+the read of Firstmate's view (fleetnotes.notes, fleetnotes.fleet and the
+Firstmate adapter, fleetnotes.harness.firstmate).
 
 The fleet snapshot is a fixture shaped like fm-fleet-snapshot.v1 (the keys a
 real `fm-fleet-snapshot.sh --json` prints), full of private words: ids,
@@ -31,14 +32,17 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import fleetnotes.fleet
-from fleetnotes.config import Remote
+import fleetnotes.harness.command
+from fleetnotes.config import FleetConfig, Remote
 from fleetnotes.fleet import (
-    BLOCKED_LABEL, BLOCKED_PROJECT, DONE_OLD, FEED_KEYS, KINDS, LABEL_FROM, NO_CACHE_DIR, NOTE_KEYS,
+    BLOCKED_LABEL, BLOCKED_PROJECT, DONE_OLD, FEED_KEYS, HARNESSES, KINDS, LABEL_FROM, NOTE_KEYS,
     OTHER_KIND, PRIVATE_PROJECT, PUBLISHED, STATE_ORDER, STEPS, SUMMARY_KEYS, UNKNOWN_STATE, WHO_MAX,
-    FleetRead, SnapshotError, Source, SourceStatus, apply_rules_now, build_feed, header_text, note_text,
-    outcome_line, public_state, public_title, read_fleet, refilter_feed, refresh_feed,
-    remote_command, run_remote_snapshot, run_snapshot, secondmate_homes, validate_feed,
+    SnapshotError, SourceRead, SourceStatus, apply_rules_now, build_feed, header_text, note_text,
+    outcome_line, public_title, refilter_feed, refresh_feed, validate_feed,
+)
+from fleetnotes.harness.firstmate import (
+    NO_CACHE_DIR, FleetRead, Source, parse_fleet, public_state, read_fleet, remote_command,
+    run_remote_snapshot, run_snapshot, secondmate_homes,
 )
 from fleetnotes.notes import (
     FLEET_SCHEMA, LABEL_MAX, MANUAL_SCHEMA, NOTE_MAX, NoteStore, PublicTextError, Rules,
@@ -181,17 +185,34 @@ def temp_store(root):
                      os.path.join(root, "state"))
 
 
+FIRSTMATE_ONLY = FleetConfig(sources=["firstmate"], firstmate_home="/opt/fm/main")
+
+
+def firstmate_feed(snapshot, rules, salt=SALT, now=NOW, extra=(), statuses=()):
+    """build_feed over what the Firstmate adapter makes of these views."""
+    return build_feed([parse_fleet(FleetRead(snapshot, list(extra), list(statuses)), now=now)],
+                      rules, salt, now=now)
+
+
+def firstmate_reader(read):
+    """refresh_feed's ``read`` for one Firstmate read (a FleetRead, or a function raising)."""
+    def reader(fleet, timeout, should_stop):
+        fleet_read = read() if callable(read) else read
+        return [parse_fleet(fleet_read)]
+    return reader
+
+
 class PublicFeedTest(unittest.TestCase):
     def setUp(self):
         self.snapshot = make_snapshot(FLEET)
-        self.result = build_feed(self.snapshot, rules_from(), SALT, now=NOW)
+        self.result = firstmate_feed(self.snapshot, rules_from())
         self.feed = self.result.feed
         self.notes = {n["label"] or n["state"]: n for n in self.feed["notes"]}
 
     def test_feed_holds_only_contract_keys(self):
         self.assertEqual(set(self.feed), FEED_KEYS)
         self.assertEqual(self.feed["schema"], FLEET_SCHEMA)
-        self.assertEqual(FLEET_SCHEMA, "fleetnotes-feed.v1")
+        self.assertEqual(FLEET_SCHEMA, "fleetnotes-feed.v2")
         self.assertEqual(set(self.feed["summary"]), set(SUMMARY_KEYS))
         for note in self.feed["notes"]:
             self.assertLessEqual(set(note), NOTE_KEYS)
@@ -202,7 +223,7 @@ class PublicFeedTest(unittest.TestCase):
         # The contract's own words (keys, closed vocabulary, schema) and the
         # approved public texts may appear; any other private token is a leak.
         public_words = [w.casefold() for w in (*FEED_KEYS, *NOTE_KEYS, *SUMMARY_KEYS, *KINDS, *STATE_ORDER,
-                                               *STEPS, *LABEL_FROM, FLEET_SCHEMA, "Lighthouse",
+                                               *STEPS, *LABEL_FROM, *HARNESSES, FLEET_SCHEMA, "Lighthouse",
                                                "notes that move", "fleet panel")]
         leaks = sorted(t for t in private_fragments(self.snapshot)
                        if t in published and not any(t in w for w in public_words))
@@ -266,7 +287,7 @@ class PublicFeedTest(unittest.TestCase):
         odd["spawn_gen"] = "g-no-epoch"
         odd["paths"]["status_log"]["last_event"]["age_seconds"] = None
         rules = rules_from(RULES_TEXT + 'label lh-odd "odd one"\n')
-        feed = build_feed(make_snapshot([odd]), rules, SALT, now=NOW).feed
+        feed = firstmate_feed(make_snapshot([odd]), rules).feed
         self.assertEqual((feed["notes"][0]["started"], feed["notes"][0]["changed"]), (None, None))
 
     def test_keys_are_opaque_stable_and_salted(self):
@@ -277,11 +298,11 @@ class PublicFeedTest(unittest.TestCase):
 
     def test_foreign_schema_or_no_reading_time_raises(self):
         with self.assertRaises(SnapshotError):
-            build_feed({"schema": "something-else", "tasks": []}, rules_from(), SALT, now=NOW)
+            firstmate_feed({"schema": "something-else", "tasks": []}, rules_from())
         for generated in (None, "yesterday", iso_utc(NOW + 3600)):
             snapshot = dict(make_snapshot(FLEET), generated=generated)
             with self.assertRaises(SnapshotError):
-                build_feed(snapshot, rules_from(), SALT, now=NOW)
+                firstmate_feed(snapshot, rules_from())
 
     def test_validate_feed_rejects_anything_outside_the_contract(self):
         for mutate in (lambda f: f.update(extra=1),
@@ -303,7 +324,7 @@ class PublicFeedTest(unittest.TestCase):
 class BlocklistTest(unittest.TestCase):
     def test_blocked_label_suppresses_the_note(self):
         rules = rules_from(RULES_TEXT.replace("notes that move", "new kick token"))
-        result = build_feed(make_snapshot(FLEET), rules, SALT, now=NOW)
+        result = firstmate_feed(make_snapshot(FLEET), rules)
         decision = next(d for d in result.decisions if d.task_id == "lh-kumquat-overlay")
         self.assertEqual(decision.reason, BLOCKED_LABEL)
         self.assertIn("built-in rule 'credentials'", decision.detail)
@@ -314,7 +335,7 @@ class BlocklistTest(unittest.TestCase):
 
     def test_local_block_line_and_blocked_phrases(self):
         rules = rules_from(RULES_TEXT + "block move|projectX\n", blocked_phrases=["RevenueCat"])
-        result = build_feed(make_snapshot(FLEET), rules, SALT, now=NOW)
+        result = firstmate_feed(make_snapshot(FLEET), rules)
         decision = next(d for d in result.decisions if d.task_id == "lh-kumquat-overlay")
         self.assertEqual(decision.reason, BLOCKED_LABEL)
         self.assertIn("line 5 of fleetnotes/rules.conf", decision.detail)
@@ -325,7 +346,7 @@ class BlocklistTest(unittest.TestCase):
 
     def test_blocked_public_project_name_only_counts(self):
         rules = rules_from('project lighthouse "Client Acme"\n')
-        result = build_feed(make_snapshot(FLEET), rules, SALT, now=NOW)
+        result = firstmate_feed(make_snapshot(FLEET), rules)
         self.assertEqual(result.feed["notes"], [])
         self.assertIn(BLOCKED_PROJECT, result.counts())
 
@@ -354,7 +375,7 @@ class RulesFileTest(unittest.TestCase):
         self.assertFalse(rules.exists)
         self.assertFalse(rules.publishing)
         calls = []
-        line = refresh_feed(self.store, "/opt/fm/none", read=lambda *a, **k: calls.append(a))
+        line = refresh_feed(self.store, FIRSTMATE_ONLY, read=lambda *a, **k: calls.append(a))
         self.assertEqual(calls, [])  # the fleet is not even read
         self.assertEqual(line, "No allowed projects in config/rules.conf: publishing nothing")
         self.assertFalse(os.path.exists(self.store.feed_path))
@@ -387,7 +408,7 @@ class RulesFileTest(unittest.TestCase):
             self.store.set_label("lh-kumquat-overlay", "LH-Kumquat-Overlay new")
         rules = rules_from(RULES_TEXT + 'label lh-lucuma-done "see lh-kumquat-overlay"\n'
                            + 'label sc-guanabana-research "sc-guanabana-research"\n')
-        result = build_feed(make_snapshot(FLEET), rules, SALT, now=NOW)
+        result = firstmate_feed(make_snapshot(FLEET), rules)
         reasons = {d.task_id: (d.reason, d.detail) for d in result.decisions}
         self.assertEqual(reasons["lh-lucuma-done"][0], BLOCKED_LABEL)        # another task's id
         self.assertEqual(reasons["sc-guanabana-research"][0], BLOCKED_LABEL)  # its own id
@@ -515,7 +536,7 @@ class RefreshTest(unittest.TestCase):
             f.write(RULES_TEXT)
         snapshot = make_snapshot(FLEET)
         snapshot["generated"] = iso_utc(time.time())
-        self.fleet = lambda *a, **k: FleetRead(snapshot)
+        self.fleet = firstmate_reader(FleetRead(snapshot))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -525,9 +546,9 @@ class RefreshTest(unittest.TestCase):
             return json.load(f)
 
     def test_refresh_writes_only_public_fields(self):
-        line = refresh_feed(self.store, "/opt/fm/main", read=self.fleet)
+        line = refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet)
         self.assertEqual(line, "Published: 5 notes · 2 counted only · 3 neither shown nor counted · "
-                               "sources: main · header: FIRSTMATE · 6 crewmates · 1 waiting · 1 stuck")
+                               "sources: Firstmate · header: FIRSTMATE · 6 crewmates · 1 waiting · 1 stuck")
         for word in SECRET_WORDS:
             self.assertNotIn(word, line)
         feed = self.feed()
@@ -538,20 +559,20 @@ class RefreshTest(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(self.store.feed_path).st_mode), 0o644)
 
     def test_off_and_deny_remove_the_feed(self):
-        refresh_feed(self.store, "/opt/fm/main", read=self.fleet)
+        refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet)
         self.store.set_off(True)
         self.assertFalse(os.path.exists(self.store.feed_path))
-        self.assertEqual(refresh_feed(self.store, "/opt/fm/main", read=self.fleet),
+        self.assertEqual(refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet),
                          "Switched off with 'fleetnotes off': publishing nothing")
         self.assertFalse(os.path.exists(self.store.feed_path))
         self.store.set_off(False)
-        refresh_feed(self.store, "/opt/fm/main", read=self.fleet)
+        refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet)
         self.store.deny_project("lighthouse")
         self.assertTrue(apply_rules_now(self.store))
         self.assertFalse(os.path.exists(self.store.feed_path))
 
     def test_unlabel_applies_at_once_and_a_new_label_waits_for_the_fleet_check(self):
-        refresh_feed(self.store, "/opt/fm/main", read=self.fleet)
+        refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet)
         key = task_key(self.store.salt(), "lh-kumquat-overlay")
         note = lambda: next(n for n in self.feed()["notes"] if n["key"] == key)
         self.store.remove_label("lh-kumquat-overlay")
@@ -561,14 +582,14 @@ class RefreshTest(unittest.TestCase):
         self.store.set_label("lh-kumquat-overlay", "see lh-pomelo-tests")
         apply_rules_now(self.store)
         self.assertIsNone(note()["label"])
-        refresh_feed(self.store, "/opt/fm/main", read=self.fleet)
+        refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet)
         self.assertNotIn(key, [n["key"] for n in self.feed()["notes"]])  # carries another task's id
         self.store.set_label("lh-kumquat-overlay", "another label")
-        refresh_feed(self.store, "/opt/fm/main", read=self.fleet)
+        refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet)
         self.assertEqual(note()["label"], "another label")
 
     def test_off_survives_a_failed_write_and_a_broken_file(self):
-        refresh_feed(self.store, "/opt/fm/main", read=self.fleet)
+        refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet)
 
         def full_disk(*a, **k):
             raise OSError(28, "No space left on device")
@@ -576,29 +597,29 @@ class RefreshTest(unittest.TestCase):
         with self.assertRaises(OSError):
             self.store.set_off(True)
         self.assertFalse(os.path.exists(self.store.feed_path))  # removed before the write
-        self.assertIn("fleetnotes off", refresh_feed(self.store, "/opt/fm/main", read=self.fleet))
+        self.assertIn("fleetnotes off", refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet))
         del self.store._write_manual
         self.store.set_off(False)
-        self.assertTrue(refresh_feed(self.store, "/opt/fm/main", read=self.fleet).startswith("Published"))
+        self.assertTrue(refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet).startswith("Published"))
         with open(self.store.manual_path, "w", encoding="utf-8") as f:
             f.write("{broken")
         self.assertTrue(self.store.read_manual()[0])
-        self.assertIn("fleetnotes off", refresh_feed(self.store, "/opt/fm/main", read=self.fleet))
+        self.assertIn("fleetnotes off", refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet))
         self.assertFalse(os.path.exists(self.store.feed_path))
 
     def test_failed_read_keeps_last_feed(self):
-        refresh_feed(self.store, "/opt/fm/main", read=self.fleet)
+        refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet)
         before = self.feed()
 
         def broken(*a, **k):
-            raise SnapshotError("the fleet view exited with code 1")
-        line = refresh_feed(self.store, "/opt/fm/main", read=broken)
-        self.assertEqual(line, "Could not read the fleet: the fleet view exited with code 1. "
+            return [SourceRead("firstmate", error="the fleet view exited with code 1")]
+        line = refresh_feed(self.store, FIRSTMATE_ONLY, read=broken)
+        self.assertEqual(line, "Could not read the fleet: Firstmate: the fleet view exited with code 1. "
                                "Keeping the last feed; the overlay hides it after 180 s")
         self.assertEqual(self.feed(), before)
 
     def test_refilter_needs_publishing_rules(self):
-        refresh_feed(self.store, "/opt/fm/main", read=self.fleet)
+        refresh_feed(self.store, FIRSTMATE_ONLY, read=self.fleet)
         self.assertIsNone(refilter_feed(self.feed(), Rules(path="/srv/example/rules.conf"), SALT))
 
 
@@ -685,7 +706,7 @@ class SnapshotRunnerTest(unittest.TestCase):
                 return False
         clock = ViewTestClock(started)
         start = clock.monotonic()
-        with mock.patch.object(fleetnotes.fleet, "_clock", clock), self.assertRaises(SnapshotError) as ctx:
+        with mock.patch.object(fleetnotes.harness.command, "_clock", clock), self.assertRaises(SnapshotError) as ctx:
             run_snapshot(self.home, timeout=30, should_stop=lambda: clock.monotonic() - start > 1)
         self.assertEqual(str(ctx.exception), "read interrupted")
         self.assertLess(clock.monotonic() - start, 5)
@@ -702,9 +723,9 @@ class SnapshotRunnerTest(unittest.TestCase):
         self.write_view("sleep 30\n")
         clock = ViewTestClock()
         start = clock.monotonic()
-        with mock.patch.object(fleetnotes.fleet, "_clock", clock), self.assertRaises(SnapshotError) as ctx:
+        with mock.patch.object(fleetnotes.harness.command, "_clock", clock), self.assertRaises(SnapshotError) as ctx:
             run_snapshot(self.home, timeout=1)
-        self.assertEqual(str(ctx.exception), "the view took longer than 1 s")
+        self.assertEqual(str(ctx.exception), "the fleet view took longer than 1 s")
         self.assertLess(clock.monotonic() - start, 5)
 
 
@@ -822,7 +843,7 @@ class LabelOrTitleTest(unittest.TestCase):
     }
 
     def setUp(self):
-        self.result = build_feed(make_snapshot(FLEET, self.TITLES), rules_from(), SALT, now=NOW)
+        self.result = firstmate_feed(make_snapshot(FLEET, self.TITLES), rules_from())
         self.by_key = {n["key"]: n for n in self.result.feed["notes"]}
 
     def note(self, task_id):
@@ -841,11 +862,11 @@ class LabelOrTitleTest(unittest.TestCase):
     def test_labels_take_sixty_characters(self):
         text = "x" * LABEL_MAX
         rules = rules_from(f'project lighthouse "Lighthouse"\nlabel lh-kumquat-overlay "{text}"\n')
-        result = build_feed(make_snapshot(FLEET), rules, SALT, now=NOW)
+        result = firstmate_feed(make_snapshot(FLEET), rules)
         labels = [n["label"] for n in result.feed["notes"]]
         self.assertIn(text, labels)
         rules = rules_from(f'project lighthouse "Lighthouse"\nlabel lh-kumquat-overlay "{text}x"\n')
-        decision = next(d for d in build_feed(make_snapshot(FLEET), rules, SALT, now=NOW).decisions
+        decision = next(d for d in firstmate_feed(make_snapshot(FLEET), rules).decisions
                         if d.task_id == "lh-kumquat-overlay")
         self.assertEqual(decision.reason, BLOCKED_LABEL)
 
@@ -854,7 +875,7 @@ class LabelOrTitleTest(unittest.TestCase):
                   "lh-kumquat-overlay": "Lighthouse: test the view on the new buildbox"}
         rules = rules_from('project lighthouse "Lighthouse"\n')
         remote = [Source("remote", remote_snapshot(), "alex@buildbox.example", "Studio Mac")]
-        result = build_feed(make_snapshot(FLEET, titles), rules, SALT, now=NOW, extra=remote)
+        result = firstmate_feed(make_snapshot(FLEET, titles), rules, extra=remote)
         labels = {n["key"]: n["label"] for n in result.feed["notes"]}
         self.assertIsNone(labels[task_key(SALT, "sc-guanabana-research")])  # "Seashell" is not allowed
         self.assertIsNone(labels[task_key(SALT, "lh-kumquat-overlay")])     # the remote's ssh host
@@ -863,15 +884,15 @@ class LabelOrTitleTest(unittest.TestCase):
         self.assertNotIn("buildbox", published)
         self.assertNotIn("alex", published)
         # The host's domain is not a private word: "example" is fine in a title.
-        fine = build_feed(make_snapshot(FLEET, {"lh-kumquat-overlay":
+        fine = firstmate_feed(make_snapshot(FLEET, {"lh-kumquat-overlay":
                                                 "Lighthouse: the example chat bot runs a local model"}),
-                          rules, SALT, now=NOW, extra=remote)
+                          rules, extra=remote)
         self.assertIn("the example chat bot runs a local model", json.dumps(fine.feed, ensure_ascii=False))
 
     def test_titles_of_private_projects_never_leave(self):
         titles = {"sh-zanahoria-sync": "Seashell: new streaks with widgets",
                   "ks-berenjena-render": "Kelp Studio: render of the kumquat ad"}
-        result = build_feed(make_snapshot(FLEET, titles), rules_from(), SALT, now=NOW)
+        result = firstmate_feed(make_snapshot(FLEET, titles), rules_from())
         published = json.dumps(result.feed, ensure_ascii=False).casefold()
         for word in ("streaks", "widgets", "render", "seashell", "kelp"):
             self.assertNotIn(word, published)
@@ -912,8 +933,7 @@ class SourcesTest(unittest.TestCase):
     def setUp(self):
         self.extra = [Source("secondmate", secondmate_snapshot(), "driftwood-mate"),
                       Source("remote", remote_snapshot(), "studio-ssh-alias", "Studio Mac")]
-        self.result = build_feed(make_snapshot(FLEET), rules_from(SOURCES_RULES), SALT, now=NOW,
-                                 extra=self.extra)
+        self.result = firstmate_feed(make_snapshot(FLEET), rules_from(SOURCES_RULES), extra=self.extra)
         self.sentences = [note_text(n)[0] for n in self.result.feed["notes"]]
 
     def test_secondmate_work_is_attributed_to_the_secondmate(self):
@@ -937,19 +957,19 @@ class SourcesTest(unittest.TestCase):
         published = json.dumps(self.result.feed, ensure_ascii=False).casefold()
         for needle in ("driftwood-mate", "studio-ssh-alias", "/srv/", "/users/", "dw-slack", "hb-store"):
             self.assertNotIn(needle, published)
-        self.assertEqual(self.result.read, Counter({"main": 1, "secondmate": 1, "remote": 1}))
+        self.assertEqual([(v.origin, v.error) for v in self.result.read[0].views],
+                         [("main", None), ("secondmate", None), ("remote", None)])
         validate_feed(self.result.feed)
 
     def test_plan_ids_name_the_source(self):
         sources = {d.task_id: d.source for d in self.result.decisions}
-        self.assertEqual(sources["dw-slack-integration"], "secondmate driftwood-mate")
-        self.assertEqual(sources["hb-store-screenshots"], "remote studio-ssh-alias")
-        self.assertEqual(sources["lh-kumquat-overlay"], "")
+        self.assertEqual(sources["dw-slack-integration"], "Firstmate · secondmate driftwood-mate")
+        self.assertEqual(sources["hb-store-screenshots"], "Firstmate · remote studio-ssh-alias")
+        self.assertEqual(sources["lh-kumquat-overlay"], "Firstmate")
 
     def test_a_blocked_machine_name_only_counts(self):
         extra = [Source("remote", remote_snapshot(), "studio", "Acme Mac"), self.extra[0]]
-        result = build_feed(make_snapshot(FLEET), rules_from(SOURCES_RULES + "block acme\n"), SALT,
-                            now=NOW, extra=extra)
+        result = firstmate_feed(make_snapshot(FLEET), rules_from(SOURCES_RULES + "block acme\n"), extra=extra)
         self.assertNotIn("Acme", json.dumps(result.feed))
         reasons = {d.task_id: (d.reason, d.detail) for d in result.decisions}
         self.assertEqual(reasons["hb-store-screenshots"][0], BLOCKED_PROJECT)
@@ -960,18 +980,18 @@ class SourcesTest(unittest.TestCase):
     def test_a_bad_extra_view_is_skipped_and_counted(self):
         stale = dict(remote_snapshot(), generated=iso_utc(NOW + 3600))
         foreign = dict(secondmate_snapshot(), schema="other")
-        result = build_feed(make_snapshot(FLEET), rules_from(SOURCES_RULES), SALT, now=NOW,
-                            extra=[Source("remote", stale, "studio", "Studio Mac"),
-                                   Source("secondmate", foreign, "dw")],
-                            unread=Counter({"remote": 1}))
-        self.assertEqual(result.unread, Counter({"remote": 2, "secondmate": 1}))
+        unanswered = SourceStatus("remote", "oldbox", "Old Mac", "the remote machine does not answer over ssh")
+        result = firstmate_feed(make_snapshot(FLEET), rules_from(SOURCES_RULES),
+                                extra=[Source("remote", stale, "studio", "Studio Mac"), Source("secondmate", foreign, "dw")],
+                                statuses=[unanswered])
+        self.assertEqual(Counter(v.origin for v in result.read[0].views if v.error),
+                         Counter({"remote": 2, "secondmate": 1}))
         self.assertEqual({n["project"] for n in result.feed["notes"]}, {"Lighthouse"})
-        self.assertIn("sources: main (unread: 1 secondmate, 2 remotes)", outcome_line(result))
+        self.assertIn("sources: Firstmate (main; unread: 1 secondmate, 2 remotes)", outcome_line(result))
 
     def test_the_same_id_in_two_homes_gets_two_keys(self):
         twin = make_snapshot([make_task("lh-kumquat-overlay", "lighthouse")])
-        result = build_feed(make_snapshot(FLEET), rules_from(), SALT, now=NOW,
-                            extra=[Source("secondmate", twin, "other-mate")])
+        result = firstmate_feed(make_snapshot(FLEET), rules_from(), extra=[Source("secondmate", twin, "other-mate")])
         keys = [n["key"] for n in result.feed["notes"]]
         self.assertEqual(len(keys), len(set(keys)))
 
@@ -1042,10 +1062,9 @@ class ReadFleetTest(unittest.TestCase):
         self.assertEqual([(s.origin, s.tag) for s in read.extra],
                          [("secondmate", "driftwood-mate"), ("remote", "studio")])
         self.assertEqual(read.unread(), Counter({"secondmate": 1, "remote": 1}))
-        result = build_feed(read.main, rules_from(SOURCES_RULES), SALT, now=NOW,
-                            extra=read.extra, unread=read.unread())
+        result = build_feed([parse_fleet(read, now=NOW)], rules_from(SOURCES_RULES), SALT, now=NOW)
         line = outcome_line(result)
-        self.assertIn("sources: main + 1 secondmate + 1 remote (unread: 1 secondmate, 1 remote)", line)
+        self.assertIn("sources: Firstmate (main + 1 secondmate + 1 remote; unread: 1 secondmate, 1 remote)", line)
         for private in ("oldbox", "harbor-mate", "studio", "/srv", "/opt"):
             self.assertNotIn(private, line)
 
@@ -1109,7 +1128,7 @@ class ReadFleetTest(unittest.TestCase):
         unreachable = FleetRead(main, statuses=[])
         unreachable.statuses.append(SourceStatus("remote", "studio", "Studio Mac",
                                                  "the remote machine does not answer over ssh"))
-        line = refresh_feed(store, "/opt/fm/main", read=lambda *a, **k: unreachable)
+        line = refresh_feed(store, FIRSTMATE_ONLY, read=firstmate_reader(unreachable))
         self.assertTrue(line.startswith("Published: 5 notes"), line)
         self.assertIn("unread: 1 remote", line)
         with open(store.feed_path, encoding="utf-8") as f:

@@ -6,17 +6,18 @@ hold public text:
 
     notes.json  the captain's own notes, written by ``fleetnotes add|pin|rm|...``
                 (contract fleetnotes-notes.v1)
-    fleet.json  what the Firstmate crewmates are doing, written by
-                ``fleetnotes fleet watch`` (contract fleetnotes-feed.v1,
-                built in fleetnotes.fleet)
+    fleet.json  what your coding agents are doing (Infinitary, Firstmate,
+                Claude Code, Herdr), written by ``fleetnotes fleet watch``
+                (contract fleetnotes-feed.v2, built in fleetnotes.fleet)
 
 The privacy rules live in a private file (``rules_file``, mode 600 because
-it names private projects and task ids). Without ``project`` lines no fleet
-note is published::
+it names private projects and task and session ids). Without ``project``
+lines no fleet note is published::
 
-    # allowlist: project folder -> public name; approved label of one task
-    # (what it does; without one, the task title is cleaned and used);
-    # blocked words (a regex, any case). Comments only on lines of their own.
+    # allowlist: project (folder, repository or key) -> public name; approved
+    # label of one task or session (what it does; without one, a task's title
+    # is cleaned and used, a session shows its harness); blocked words (a
+    # regex, any case). Comments only on lines of their own.
     project   lighthouse         "Lighthouse"
     label     lh-ticker-notes    "notes that update themselves"
     block     secretproject|client-name
@@ -28,7 +29,7 @@ error remains nothing of the fleet is published and manual notes are refused.
 One blocklist (built-in rules, the config's ``blocked_phrases`` and the
 rules file's ``block`` lines) applies to every public text: project names,
 labels and manual notes. A blocked or malformed fleet text, or a label that
-contains a task id, suppresses that note; a blocked manual note is refused.
+contains a task or session id, suppresses that note; a blocked manual note is refused.
 Messages name the rule, never the text.
 
 Usage:
@@ -57,7 +58,7 @@ from fleetnotes.config import Config, load_config
 from fleetnotes.fileio import PRIVATE, atomic_write_text, file_lock, read_json, write_public_json
 
 MANUAL_SCHEMA = "fleetnotes-notes.v1"
-FLEET_SCHEMA = "fleetnotes-feed.v1"
+FLEET_SCHEMA = "fleetnotes-feed.v2"
 MANUAL_FILENAME = "notes.json"
 FLEET_FILENAME = "fleet.json"
 
@@ -80,14 +81,15 @@ MAX_NOTE_MINUTES = 12 * 60
 MAX_STORED_NOTES = 20
 
 KEY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
-"""Project folder names and task ids accepted in the rules file."""
+"""Project names (folder, repository or key) and task or session ids accepted in the rules file."""
 
 RULES_HEADER = """\
 # fleetnotes — privacy rules for the fleet feed (private: keep it out of git, mode 600).
 # Without "project" lines no fleet note is published.
-#   project <project folder> "<public name>"    (up to 16 characters)
-#   label   <task id>        "<what it does>"   (up to 60 characters; without a
-#                                                label the cleaned title is used)
+#   project <project>        "<public name>"    (up to 16 characters; the project's
+#                                                folder, repository or key)
+#   label   <task or session id> "<what it does>" (up to 60 characters; without
+#                                                a label the cleaned title is used)
 #   block   <regular expression>                (blocked words, any case)
 # Edit it with: fleetnotes fleet allow|deny|label|unlabel ...
 """
@@ -233,8 +235,8 @@ class Rules:
     """What may be published about the fleet, read from the rules file."""
     path: str
     exists: bool = False
-    projects: dict[str, str] = field(default_factory=dict)  # project folder -> public name
-    labels: dict[str, str] = field(default_factory=dict)    # task id -> public label
+    projects: dict[str, str] = field(default_factory=dict)  # project (folder, repository, key) -> public name
+    labels: dict[str, str] = field(default_factory=dict)    # task or session id -> public label
     local_blocks: list[BlockRule] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)          # any error keeps publishing off
     blocklist: Blocklist = field(default_factory=lambda: Blocklist(builtin_rules()))
@@ -449,7 +451,7 @@ class NoteStore:
 
     def allow_project(self, key: str, name: str) -> str:
         if not KEY_RE.fullmatch(key):
-            raise PublicTextError("the project must be its folder name (letters, digits, . _ -)")
+            raise PublicTextError("the project must be its folder, repository or key (letters, digits, . _ -)")
         name = self.check_text(name, PROJECT_MAX, allow_quotes=False)
         self._set_entry("project", key, f'project {key} "{name}"')
         return name
@@ -459,10 +461,10 @@ class NoteStore:
 
     def set_label(self, task_id: str, text: str) -> str:
         if not KEY_RE.fullmatch(task_id):
-            raise PublicTextError("a task id may only have letters, digits, . _ -")
+            raise PublicTextError("a task or session id may only have letters, digits, . _ -")
         text = self.check_text(text, LABEL_MAX, allow_quotes=False)
         if contains_id(text, task_id):
-            raise PublicTextError("the label cannot contain the task's id (it is private)")
+            raise PublicTextError("the label cannot contain the task's or session's id (it is private)")
         self._set_entry("label", task_id, f'label {task_id} "{text}"')
         return text
 

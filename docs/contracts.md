@@ -28,40 +28,53 @@ The captain's notes, written by `fleetnotes add`, `pin`, `rm`, `clear`, `off` an
 | `notes[].pinned` | The overlay shows the newest pinned note and the newest temporary one. |
 | `notes[].expires` | UTC time when a temporary note stops showing; `null` for no expiry. |
 
-## `fleet.json` — `fleetnotes-feed.v1`
+## `fleet.json` — `fleetnotes-feed.v2`
 
-The public projection of a Firstmate fleet, written by `fleetnotes fleet watch`. It is built from Firstmate's read-only view (`bin/fm-fleet-snapshot.sh --json`, schema `fm-fleet-snapshot.v1`, which belongs to Firstmate) and holds only these keys; `fleetnotes.fleet.validate_feed` rejects anything else.
+The public projection of your coding agents, written by `fleetnotes fleet watch`. It is built from each agent harness's own read-only command (Infinitary's `infinitary-axi api inf:tasks:board --json`, Firstmate's `bin/fm-fleet-snapshot.sh --json` with schema `fm-fleet-snapshot.v1`, `claude agents --json` and `herdr api snapshot`, whose formats belong to their makers) and holds only these keys; `fleetnotes.fleet.validate_feed` rejects anything else.
 
 ```json
 {
-  "schema": "fleetnotes-feed.v1",
+  "schema": "fleetnotes-feed.v2",
   "generated": "2026-11-04T12:39:50Z",
   "summary": {"running": 4, "validating": 1, "needs_captain": 1, "problem": 0, "paused": 1, "done_recent": 0},
+  "sources": ["firstmate", "herdr"],
   "notes": [
     {"key": "3f9c0a1b7e", "project": "Driftwood", "who": "Secondmate of Driftwood",
      "label": "Slack integration", "label_from": "title", "kind": "ship", "state": "validating",
-     "step": "ci", "started": "2026-11-04T12:22:00Z", "changed": "2026-11-04T12:38:00Z"}
+     "step": "ci", "harness": "firstmate", "started": "2026-11-04T12:22:00Z", "changed": "2026-11-04T12:38:00Z"},
+    {"key": "8d21e4f05c", "project": "Lighthouse", "who": "Lighthouse",
+     "label": "Codex in Herdr", "label_from": "harness", "kind": "session", "state": "running",
+     "harness": "herdr", "started": null, "changed": "2026-11-04T12:31:00Z"}
   ]
 }
 ```
 
 | Field | Meaning |
 |---|---|
-| `generated` | When the fleet was read. The overlay hides the fleet notes once this is more than 180 s old. |
-| `summary` | Anonymous counts of every ship and scout task, including those of projects that are not allowed. |
+| `generated` | When the harnesses were read (the oldest reading used). The overlay hides the fleet notes once this is more than 180 s old. |
+| `summary` | Anonymous counts of every task and session, including those of projects that are not allowed. |
+| `sources` | The harnesses this feed counts, in this order: `infinitary`, `firstmate`, `claude`, `herdr`. A harness that could not be read is not listed. |
 | `notes` | At most 10, ordered by state (`needs_captain`, `problem`, `done`, `validating`, `running`, `paused`), newest change first. |
-| `key` | HMAC-SHA256 of the task id with a local salt, first 10 hex characters. Stable, opaque. |
+| `key` | HMAC-SHA256 of the task or session id with a local salt, first 10 hex characters. Stable, opaque. |
 | `project` | The allowlisted public name (up to 16 characters). |
 | `who` | `project`, `"Secondmate of <project>"` or `"<machine>: <project>"`; always ends with `project`. The words `Secondmate of ` are a fixed English form, not display text: a writer must not translate them, and a reader may show them in its own language (see below). |
-| `label`, `label_from` | What the task does: the approved label (`"label"`), the cleaned backlog title (`"title"`), or `null`/`null` when nothing public is left. Up to 60 characters. |
-| `kind` | `ship` or `scout`. |
-| `state` | `running`, `validating`, `needs_captain`, `problem`, `paused` or `done` (shown for 10 minutes). |
+| `label`, `label_from` | What the task or session does: the approved label (`"label"`), the cleaned task title (`"title"`), the fixed words of a session's harness (`"harness"`: `"Claude Code"`, `"<agent> in Herdr"` such as `"Codex in Herdr"`, or `"an agent in Herdr"`), or `null`/`null` when nothing public is left. Up to 60 characters. |
+| `kind` | `ship` (a work task), `scout` (a research task or question) or `session` (a Claude Code session or an agent in Herdr). |
+| `state` | `running`, `validating`, `needs_captain`, `problem`, `paused` or `done` (shown for 10 minutes; a session at rest is `paused` for 30 minutes). |
 | `step` | Optional: `review`, `test`, `lint`, `docs`, `push`, `pr`, `ci` or `rebase`. |
 | `position`, `total` | Optional non-negative integers (a queue position while validating). |
-| `started`, `changed` | UTC times of the crewmate's spawn and of its last status event, or `null`. |
+| `harness` | The harness the note comes from; one of `sources`. |
+| `started`, `changed` | UTC times of when the task or session started and of its last change, or `null`. |
 
-Task ids, backlog text, status messages, paths, pull requests, secondmate ids and ssh hosts are read only to decide what to publish; they never appear in this file.
+Task and session ids, backlog text, status messages, prompts, folders, computer names, pull requests, secondmate ids and ssh hosts are read only to decide what to publish; they never appear in this file.
+
+### From `fleetnotes-feed.v1`
+
+0.3.0 writes `fleetnotes-feed.v2`: it adds `sources`, `harness`, the `session` kind and `label_from: "harness"`, which a 0.2.0 reader rejects. The overlay of 0.3.0 still draws a `fleetnotes-feed.v1` feed, as Firstmate's. `validate_feed` accepts only v2.
 
 ### Languages
 
-The feed is the same whatever language the overlay shows: its vocabulary (`state`, `step`, `kind`) is closed and the overlay turns it into phrases. With `?lang=es` the overlay shows a `who` that is exactly `"Secondmate of " + project` as `"El secondmate de " + project`. Any other `who`, such as `"<machine>: <project>"` or a project whose public name itself starts with those words, is shown as it is. Since 0.2.0 depends on no new key, a 0.1.0 overlay or `validate_feed` still reads a 0.2.0 feed, and the other way round.
+The feed is the same whatever language the overlay shows: its vocabulary (`state`, `step`, `kind`, `harness`) is closed and the overlay turns it into phrases. The harness names (Infinitary, Firstmate, Claude Code, Herdr) and agent names are never translated. With `?lang=es` the overlay shows:
+
+- a `who` that is exactly `"Secondmate of " + project` as `"El secondmate de " + project`. Any other `who`, such as `"<machine>: <project>"` or a project whose public name itself starts with those words, is shown as it is;
+- a `label` with `label_from: "harness"` that ends in `" in Herdr"` with `" en Herdr"` instead, and `"an agent in Herdr"` as `"un agente en Herdr"`. Any other label is shown as it is.

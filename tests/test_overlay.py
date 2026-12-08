@@ -45,7 +45,10 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from fleetnotes.fleet import SECONDMATE_PREFIX, WHO_MAX, Source, build_feed
+from fleetnotes.fleet import SECONDMATE_PREFIX, WHO_MAX, build_feed
+from fleetnotes.harness.claude import parse_agents
+from fleetnotes.harness.firstmate import FleetRead, Source, parse_fleet
+from fleetnotes.harness.infinitary import parse_board
 from fleetnotes.notes import FLEET_FILENAME, LABEL_MAX, MANUAL_FILENAME, NOTE_MAX, iso_utc, parse_rules, text_width
 from fleetnotes.server import OVERLAY_FILENAME, overlay_path
 
@@ -352,18 +355,23 @@ def ago(seconds: float) -> str:
     return iso_utc(NOW - seconds)
 
 
-def fleet(notes, summary=None, generated_ago=5):
-    return {"schema": "fleetnotes-feed.v1", "generated": ago(generated_ago),
+def fleet(notes, summary=None, generated_ago=5, sources=("firstmate",)):
+    return {"schema": "fleetnotes-feed.v2", "generated": ago(generated_ago),
             "summary": summary or {"running": 2, "validating": 1, "needs_captain": 1, "problem": 0,
                                    "paused": 0, "done_recent": 0},
-            "notes": notes}
+            "sources": list(sources), "notes": notes}
 
 
 def note(key, state="running", label=None, kind="ship", started=1080, changed=300, project="Lighthouse",
-         who=None, **extra):
+         who=None, harness="firstmate", label_from=None, **extra):
     return {"key": key, "project": project, "who": who or project, "label": label,
-            "label_from": "title" if label else None, "kind": kind, "state": state,
-            "started": ago(started), "changed": ago(changed), **extra}
+            "label_from": label_from or ("title" if label else None), "kind": kind, "state": state,
+            "harness": harness, "started": ago(started), "changed": ago(changed), **extra}
+
+
+def firstmate_feed(snapshot, rules, extra=()):
+    """The feed fleetnotes builds from Firstmate's view of these homes."""
+    return build_feed([parse_fleet(FleetRead(snapshot, list(extra)), now=NOW)], rules, b"s" * 32, now=NOW).feed
 
 
 def pinned(text, key="m1"):
@@ -432,6 +440,33 @@ ALL_STATES_SUMMARY = {"running": 3, "validating": 2, "needs_captain": 2, "proble
 # Three notes per board: a segment leaves the board once it has crossed the strip, so a longer list
 # is never on it whole. The captain's note leads the first board.
 STATE_GROUPS = [ALL_STATES[i:i + 3] for i in range(0, len(ALL_STATES), 3)]
+
+# A feed from every harness: each note's state names its harness, unless its sentence already does
+# (a loose session's own words), with the English and Spanish (?lang=es) texts the ticker shows.
+SEVERAL_TEXTS = [
+    ("Lighthouse · board job waiting on the captain · 5 min · Infinitary",
+     "Lighthouse · board job espera al capitán · 5 min · Infinitary"),
+    ("Lighthouse · other board job stuck · Infinitary",
+     "Lighthouse · other board job atascado · Infinitary"),
+    ("Driftwood · home job stuck · firstmate is on it · Firstmate",
+     "Driftwood · home job atascado · lo revisa firstmate · Firstmate"),
+    ("Lighthouse · Claude Code running · 18 min",
+     "Lighthouse · Claude Code en marcha · 18 min"),
+    ("Lighthouse · a docs pass running · 18 min · Claude Code",
+     "Lighthouse · a docs pass en marcha · 18 min · Claude Code"),
+    ("Tidepool · an agent in Herdr paused",
+     "Tidepool · un agente en Herdr en pausa"),
+]
+SEVERAL = fleet([
+    note("x1", "needs_captain", "board job", harness="infinitary"),
+    note("x2", "problem", "other board job", harness="infinitary"),
+    note("x3", "problem", "home job", project="Driftwood"),
+    note("x4", label="Claude Code", label_from="harness", kind="session", harness="claude"),
+    note("x5", label="a docs pass", label_from="label", kind="session", harness="claude", changed=200),
+    note("x6", "paused", "an agent in Herdr", label_from="harness", kind="session", harness="herdr",
+         project="Tidepool"),
+], {"running": 2, "validating": 0, "needs_captain": 1, "problem": 2, "paused": 1, "done_recent": 0},
+    sources=("infinitary", "firstmate", "claude", "herdr"))
 
 SECONDMATE_ES = "El secondmate de "
 # The longest sentences with ?lang=es: the Spanish "who" of a secondmate with the widest project, the
@@ -840,11 +875,82 @@ class OverlayTest(unittest.TestCase):
             "backlog": {"records": [{"id": "lh-kumquat-overlay",
                                      "title": "Lighthouse: notes with concrete sentences (lh-kumquat-overlay)"}]}}
         rules = parse_rules('project lighthouse "Lighthouse"\n', "/opt/fm/rules.conf")
-        feed = build_feed(snapshot, rules, b"s" * 32, now=NOW).feed
+        feed = firstmate_feed(snapshot, rules)
         board = self.render(None, feed)
         self.assertEqual(self.head(board), "FIRSTMATE 1 crewmate")
         self.assertIn("Lighthouse · notes with concrete sentences building · 25 min", self.text(board))
         self.assertNotIn("kumquat", self.text(board))
+
+    # -- harnesses ------------------------------------------------------------------------------
+
+    def test_a_v1_feed_from_fleetnotes_0_2_still_draws_as_firstmate(self):
+        old = fleet([note("a1", "problem", "stuck job"), note("a2", label="ship job")],
+                    {"running": 1, "validating": 0, "needs_captain": 0, "problem": 1, "paused": 0, "done_recent": 0})
+        old["schema"] = "fleetnotes-feed.v1"
+        del old["sources"]
+        for n in old["notes"]:
+            del n["harness"]
+        board = self.render(None, old, budget_ms=20_000, until=lambda b: len(self.segments(b)) >= 2)
+        self.assertEqual(self.head(board), "FIRSTMATE 2 crewmates 1 stuck")
+        text = self.text(board)
+        self.assertIn("Lighthouse · stuck job stuck · firstmate is on it", text)
+        self.assertIn("Lighthouse · ship job building · 18 min", text)
+        self.assertNotIn("Firstmate", text)                      # one harness: the notes do not name it
+
+    def test_several_harnesses_name_each_note_unless_its_words_already_do(self):
+        board = self.render(None, SEVERAL, budget_ms=20_000, query="?speed=240",
+                            until=lambda b: len(self.segments(b)) >= len(SEVERAL["notes"]))
+        self.assertEqual(self.head(board), "AGENTS 6 at work 1 waiting 2 stuck")
+        text = self.text(board)
+        for en, _ in SEVERAL_TEXTS:
+            self.assertIn(en, text)
+
+    def test_spanish_several_harnesses_and_herdr_words(self):
+        board = self.render(None, SEVERAL, budget_ms=20_000, query="?speed=240&lang=es",
+                            until=lambda b: len(self.segments(b)) >= len(SEVERAL["notes"]))
+        self.assertEqual(self.head(board), "AGENTES 6 en marcha 1 espera 2 atascados")
+        text = self.text(board)
+        for _, es in SEVERAL_TEXTS:
+            self.assertIn(es, text)
+        for word in (" in Herdr", "an agent", "running", "stuck", "building"):
+            self.assertNotIn(word, text)
+
+    def test_one_harness_names_itself_in_the_header(self):
+        cases = [
+            (("claude",), [note("c1", label="Claude Code", label_from="harness", kind="session", harness="claude")],
+             {"running": 2, "validating": 0, "needs_captain": 0, "problem": 0, "paused": 0, "done_recent": 0},
+             "", "CLAUDE CODE 2 sessions", "Lighthouse · Claude Code running · 18 min"),
+            (("herdr",), [note("h1", label="Codex in Herdr", label_from="harness", kind="session", harness="herdr")],
+             {"running": 1, "validating": 0, "needs_captain": 0, "problem": 0, "paused": 0, "done_recent": 0},
+             "?lang=es", "HERDR 1 sesión", "Lighthouse · Codex en Herdr en marcha · 18 min"),
+            (("infinitary",), [note("i1", "problem", "stuck job", harness="infinitary")],
+             {"running": 2, "validating": 0, "needs_captain": 1, "problem": 1, "paused": 0, "done_recent": 0},
+             "", "INFINITARY 4 crewmates 1 waiting 1 stuck", "Lighthouse · stuck job stuck"),
+        ]
+        for sources, notes, summary, query, head, sentence in cases:
+            with self.subTest(sources=sources, query=query):
+                board = self.render(None, fleet(notes, summary, sources=sources), query=query)
+                self.assertEqual(self.head(board), head)
+                self.assertIn(sentence, self.text(board))
+                self.assertNotIn("firstmate is on it", self.text(board))
+
+    def test_renders_the_feed_built_from_infinitary_and_claude_code(self):
+        board_read = {"at": NOW * 1000 - 5000, "projects": [{"id": "p1", "key": "LIGH", "name": "Lighthouse"}],
+                      "tasks": [{"id": "t-kumquat", "key": "LIGH-12", "kind": "work", "projectId": "p1",
+                                 "status": "active", "title": "Notes that name their harness",
+                                 "startedAt": (NOW - 900) * 1000, "updatedAt": (NOW - 60) * 1000}]}
+        reads = [parse_board(board_read),
+                 parse_agents([{"sessionId": "pomelo-session-1", "cwd": None, "status": "busy",
+                                "startedAt": (NOW - 300) * 1000}], NOW - 5)]
+        rules = parse_rules('project LIGH "Lighthouse"\nlabel pomelo-session-1 "a quick look at the docs"\n',
+                            "/opt/rules.conf")
+        feed = build_feed(reads, rules, b"s" * 32, now=NOW).feed
+        self.assertEqual(feed["sources"], ["infinitary", "claude"])
+        board = self.render(None, feed, budget_ms=20_000, until=lambda b: len(self.segments(b)) >= 1)
+        self.assertEqual(self.head(board), "AGENTS 2 at work")
+        self.assertIn("Lighthouse · Notes that name their harness building · 15 min · Infinitary", self.text(board))
+        for private in ("kumquat", "LIGH-12", "pomelo"):
+            self.assertNotIn(private, self.text(board))
 
     # -- ?lang=es -------------------------------------------------------------------------------
 
@@ -921,10 +1027,9 @@ class OverlayTest(unittest.TestCase):
                     "backlog": {"records": [{"id": f"{project}-kumquat-onboarding", "title": title}]}}
 
         rules = parse_rules('project driftwood "Driftwood"\nproject tidepool "Tidepool"\n', "/opt/fm/rules.conf")
-        feed = build_feed(snapshot("tidepool", "New onboarding screens"), rules, b"s" * 32, now=NOW,
-                          extra=[Source("secondmate", snapshot("driftwood", "Slack integration"), "dw-mate"),
-                                 Source("remote", snapshot("tidepool", "Widget refresh"), "studio", "Studio Mac")]
-                          ).feed
+        feed = firstmate_feed(snapshot("tidepool", "New onboarding screens"), rules,
+                              extra=[Source("secondmate", snapshot("driftwood", "Slack integration"), "dw-mate"),
+                                     Source("remote", snapshot("tidepool", "Widget refresh"), "studio", "Studio Mac")])
         self.assertIn(SECONDMATE_PREFIX + "Driftwood", [n["who"] for n in feed["notes"]])  # the feed stays English
         full = lambda b: len(self.segments(b)) >= 3
         spanish = self.text(self.render(None, feed, budget_ms=20_000, query="?lang=es", until=full))

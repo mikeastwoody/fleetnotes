@@ -43,7 +43,9 @@ class DefaultsTest(unittest.TestCase):
         self.assertEqual(DEFAULT_PORT, 8765)
         self.assertEqual(cfg.fleet, FleetConfig())
         self.assertEqual(cfg.fleet.firstmate_home, "")
-        self.assertFalse(cfg.fleet.enabled)               # the fleet feed is off by default
+        self.assertEqual(cfg.fleet.sources, ["auto"])     # the harnesses found on this computer
+        self.assertEqual((cfg.fleet.infinitary_command, cfg.fleet.claude_command, cfg.fleet.herdr_command),
+                         ("", "", ""))                     # each found on PATH or in its usual folders
         self.assertEqual(cfg.fleet.remotes, [])
         self.assertEqual((cfg.path, cfg.warnings), ("", []))
         self.assertEqual(default_config_path(ENV), f"{HOME}/.config/fleetnotes/config.toml")
@@ -137,7 +139,6 @@ class LoadConfigTest(unittest.TestCase):
         self.assertEqual(cfg.blocked_phrases, ["Billing"])
         self.assertEqual(cfg.serve.port, 9001)
         self.assertEqual(cfg.fleet.firstmate_home, os.path.join(self.home, "firstmate"))
-        self.assertTrue(cfg.fleet.enabled)
         self.assertEqual(cfg.fleet.refresh_seconds, 30.0)
         self.assertEqual(cfg.fleet.remotes, [Remote("Studio Mac", "studio", "/opt/fm/studio")])
         self.assertEqual(cfg.warnings, [])
@@ -158,7 +159,9 @@ class FromDictTest(unittest.TestCase):
             "rules_file": "/srv/example/private/rules.conf",
             "blocked_phrases": ["Billing", "  Admin console  ", ""],
             "serve": {"host": "127.0.0.1", "port": 9000},
-            "fleet": {"firstmate_home": "/opt/fm/main", "refresh_seconds": 30, "snapshot_timeout": 20.5,
+            "fleet": {"sources": ["herdr", "firstmate", "herdr"], "firstmate_home": "/opt/fm/main",
+                      "infinitary_command": "/opt/bin/infinitary-axi", "claude_command": "/opt/bin/claude",
+                      "herdr_command": "/opt/bin/herdr", "refresh_seconds": 30, "snapshot_timeout": 20.5,
                       "remotes": [{"name": "Studio Mac", "host": "studio", "home": "/opt/fm/studio"},
                                   {"name": "Build box", "host": "alex@buildbox.example", "home": "/opt/fm/build"}]},
         })
@@ -169,22 +172,25 @@ class FromDictTest(unittest.TestCase):
         self.assertEqual(cfg.blocked_phrases, ["Billing", "Admin console"])
         self.assertEqual(cfg.serve, ServeConfig("127.0.0.1", 9000))
         self.assertEqual(cfg.fleet, FleetConfig(
-            "/opt/fm/main", 30.0, 20.5,
-            [Remote("Studio Mac", "studio", "/opt/fm/studio"),
-             Remote("Build box", "alex@buildbox.example", "/opt/fm/build")]))
+            sources=["herdr", "firstmate"], infinitary_command="/opt/bin/infinitary-axi",
+            firstmate_home="/opt/fm/main", claude_command="/opt/bin/claude", herdr_command="/opt/bin/herdr",
+            refresh_seconds=30.0, snapshot_timeout=20.5,
+            remotes=[Remote("Studio Mac", "studio", "/opt/fm/studio"),
+                     Remote("Build box", "alex@buildbox.example", "/opt/fm/build")]))
         self.assertIsInstance(cfg.fleet.refresh_seconds, float)
 
     def test_relative_paths_follow_the_file_and_tilde_the_home(self):
         cfg = parse({"output_dir": "public", "state_dir": "~/state", "rules_file": "../rules/rules.conf",
-                     "fleet": {"firstmate_home": "fm"}})
+                     "fleet": {"firstmate_home": "fm", "claude_command": "~/bin/claude"}})
         self.assertEqual(cfg.output_dir, "/srv/example/conf/fleetnotes/public")
         self.assertEqual(cfg.state_dir, f"{HOME}/state")
         self.assertEqual(cfg.rules_file, "/srv/example/conf/rules/rules.conf")
         self.assertEqual(cfg.fleet.firstmate_home, "/srv/example/conf/fleetnotes/fm")
+        self.assertEqual(cfg.fleet.claude_command, f"{HOME}/bin/claude")
         self.assertEqual(parse({"output_dir": "~"}).output_dir, HOME)
         self.assertEqual(parse({"fleet": {"firstmate_home": "~/fm/"}}).fleet.firstmate_home, f"{HOME}/fm")
         empty = parse({"fleet": {"firstmate_home": "  "}})
-        self.assertEqual((empty.fleet.firstmate_home, empty.fleet.enabled, empty.warnings), ("", False, []))
+        self.assertEqual((empty.fleet.firstmate_home, empty.warnings), ("", []))
 
     def test_bad_paths_keep_their_defaults(self):
         base = defaults(CONFIG, ENV)
@@ -257,11 +263,20 @@ class FromDictTest(unittest.TestCase):
 
     def test_bad_fleet_tables(self):
         self.assertEqual(parse({"fleet": "on"}).warnings, ["[fleet] must be a table — using defaults"])
-        cfg = parse({"fleet": {"firstmate_home": 5}})
-        self.assertEqual((cfg.fleet.firstmate_home, cfg.fleet.enabled), ("", False))
+        cfg = parse({"fleet": {"firstmate_home": 5, "herdr_command": ["herdr"]}})
+        self.assertEqual((cfg.fleet.firstmate_home, cfg.fleet.herdr_command), ("", ""))
         self.assertEqual(cfg.warnings,
-                         ["[fleet] firstmate_home must be a path (empty turns the feed off) — feed off"])
+                         ["[fleet] firstmate_home must be a path (empty: Firstmate is not read) — not read",
+                          "[fleet] herdr_command must be a path (empty finds the command) — finding it"])
         self.assertEqual(parse({"fleet": {"firstmate_home": "/opt/fm\n"}}).fleet.firstmate_home, "")
+
+    def test_bad_sources_read_the_harnesses_found(self):
+        warning = '[fleet] sources must be ["auto"] or a list from [\'infinitary\', \'firstmate\', ' \
+                  '\'claude\', \'herdr\'] — using ["auto"]'
+        for value in ("claude", [], ["codex"], ["auto", "claude"], [3], {"claude": True}):
+            with self.subTest(value=value):
+                cfg = parse({"fleet": {"sources": value}})
+                self.assertEqual((cfg.fleet.sources, cfg.warnings), (["auto"], [warning]))
 
     def test_remotes(self):
         good = {"name": "Studio Mac", "host": "studio", "home": "/opt/fm/studio/"}

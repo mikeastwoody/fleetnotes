@@ -7,7 +7,7 @@
 # `fleetnotes serve` serves them; anything you put here may end up on stream.
 # output_dir = "~/.local/share/fleetnotes/public"
 
-# Private files: lock, the salt of the opaque task keys, the `off` switch.
+# Private files: lock, the salt of the opaque task and session keys, the `off` switch.
 # state_dir = "~/.local/state/fleetnotes"
 
 # Private fleet rules (allowlist, labels, block lines). Relative paths are
@@ -24,10 +24,23 @@ host = "127.0.0.1"
 port = 8765
 
 [fleet]
-# The optional Firstmate feed. Empty (the default) turns it off; set it to
-# your Firstmate home to enable `fleetnotes fleet watch` and `fleet plan`.
+# The optional fleet feed: what your coding agents are doing. Nothing is
+# published until the rules file allows a project. ["auto"] reads every agent
+# harness found on this computer; or list the ones to read, from
+# "infinitary", "firstmate", "claude" and "herdr".
+sources = ["auto"]
+# sources = ["firstmate", "claude"]
+
+# Each harness is read only with its own read-only command. Empty finds the
+# command on PATH or in its usual folders.
+infinitary_command = ""  # infinitary-axi (also inside Infinitary.app)
+claude_command = ""      # claude, run as `claude agents --json`
+herdr_command = ""       # herdr, run as `herdr api snapshot`
+
+# Your Firstmate home. Empty (the default) leaves Firstmate out.
 firstmate_home = ""
 # firstmate_home = "~/firstmate"
+
 refresh_seconds = 60     # 5-90: how often the feed is rebuilt
 snapshot_timeout = 45    # 5-60: the whole read gives up after this
 
