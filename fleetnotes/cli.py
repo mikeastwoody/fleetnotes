@@ -7,6 +7,8 @@ Captain's notes (public: they go on stream):
     fleetnotes list | rm 2 | clear
     fleetnotes off | on                                 # panic: hide everything
     fleetnotes serve                                    # the overlay, for a browser source
+    fleetnotes theme                                    # the themes, the chosen one marked
+    fleetnotes theme sports                             # an open overlay changes within 5 s
 
 Fleet notes (optional; rules in a private file, nothing is published without it):
     fleetnotes fleet allow lighthouse "Lighthouse"   # project (folder, repository, key) -> public name
@@ -55,6 +57,7 @@ from fleetnotes.notes import (
     parse_iso, visible_manual,
 )
 from fleetnotes.output import fail, log, ok, warn
+from fleetnotes.themes import choose_theme, current_theme, describe, theme_ids
 
 _DURATION_RE = re.compile(r"(?:(\d+)\s*h)?\s*(?:(\d+)\s*(?:m|min)?)?")
 
@@ -177,6 +180,21 @@ def cmd_off(store: NoteStore, args, cfg: Config) -> int:
 def cmd_on(store: NoteStore, args, cfg: Config) -> int:
     store.set_off(False)
     ok("Board on. The fleet comes back at the watcher's next refresh (within a minute).")
+    return 0
+
+
+def cmd_theme(store: NoteStore, args, cfg: Config) -> int:
+    if args.theme is None:
+        chosen = current_theme(store.output_dir)
+        for theme in theme_ids():
+            print(f"  {'*' if theme == chosen else ' '} {theme:<8} {describe(theme)}")
+        return 0
+    try:
+        choose_theme(store.output_dir, args.theme)
+    except ValueError:
+        fail(f"There is no such theme. Themes: {', '.join(theme_ids())}.")
+        return 1
+    ok(f"Theme '{args.theme}' chosen: an open overlay changes within 5 s (one whose URL has ?theme= keeps its own).")
     return 0
 
 
@@ -386,7 +404,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("clear", help="remove every captain's note").set_defaults(func=cmd_clear)
     sub.add_parser("off", help="panic: the overlay draws nothing").set_defaults(func=cmd_off)
     sub.add_parser("on", help="switch the board back on").set_defaults(func=cmd_on)
-    p = sub.add_parser("serve", help="serve the overlay and its two JSON files (127.0.0.1 by default)")
+    p = sub.add_parser("theme", help="list the overlay's themes, or choose one")
+    p.add_argument("theme", nargs="?", help="the theme to show (without it, the list)")
+    p.set_defaults(func=cmd_theme)
+    p = sub.add_parser("serve", help="serve the overlay, its JSON files and themes (127.0.0.1 by default)")
     p.add_argument("--host", default=None, help="address to listen on (default: serve.host)")
     p.add_argument("--port", type=int, default=None, help="port (default: serve.port, 8765)")
     p.set_defaults(func=cmd_serve)

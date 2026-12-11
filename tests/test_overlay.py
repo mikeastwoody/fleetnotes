@@ -8,7 +8,7 @@ the page gets a test clock (TEST_CLOCK, never part of the overlay): Date.now(),
 performance.now(), document.timeline and the timers all follow it, it starts
 at NOW, the instant every fixture is dated from, and it only moves when a test
 moves it, one timer at a time, each one once the page has finished the
-fetches and font loads it started. So the board after N ms of test time is the
+fetches, style sheets and font loads it started. So the board after N ms of test time is the
 same on any machine, under any load and however long the suite has run.
 
 Then the tests read the board: the fixed fleet header and the ticker's
@@ -151,6 +151,13 @@ TEST_CLOCK = r"""
   }
   const loadFont = FontFaceSet.prototype.load;
   FontFaceSet.prototype.load = function (...args) { return track(loadFont.apply(this, args)); };
+  const append = Node.prototype.appendChild;   // a theme's style sheet is a load like a fetch
+  Node.prototype.appendChild = function (node) {
+    if (node.tagName === 'LINK') {
+      track(new Promise(done => { node.addEventListener('load', done); node.addEventListener('error', done); }));
+    }
+    return append.call(this, node);
+  };
   window.setTimeout = (fn, delay, ...args) => schedule(fn, delay, args, false);
   window.setInterval = (fn, delay, ...args) => schedule(fn, delay, args, true);
   window.clearTimeout = window.clearInterval = id => { timers.delete(id); };

@@ -62,6 +62,34 @@ class CliProcessTest(unittest.TestCase):
         with open(self.notes_path, encoding="utf-8") as f:
             return json.load(f)
 
+    # Intent: the user picks a design with `fleetnotes theme <id>`; the overlay reads theme.json.
+    def test_theme_lists_the_themes_and_chooses_one(self):
+        path = os.path.join(self.public, "theme.json")
+        marked = lambda: [line.split()[1] for line in self.cli("theme").stdout.splitlines() if "*" in line]
+        listed = self.cli("theme")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual([line.replace("*", " ").split()[0] for line in listed.stdout.splitlines()],
+                         ["notes", "markets", "sports"])
+        self.assertEqual(marked(), ["notes"])
+        self.assertFalse(os.path.exists(path))                     # listing writes nothing
+
+        chosen = self.cli("theme", "sports")
+        self.assertEqual(chosen.returncode, 0, chosen.stderr)
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {"schema": "fleetnotes-theme.v1", "theme": "sports"})
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
+        self.assertEqual(marked(), ["sports"])
+
+        refused = self.cli("theme", "../pomelo")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("Themes: notes, markets, sports", refused.stderr)
+        self.assertNotIn("pomelo", refused.stdout + refused.stderr)
+        self.assertEqual(marked(), ["sports"])                     # unchanged
+
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("{not json")
+        self.assertEqual(marked(), ["notes"])
+
     def test_add_then_list_with_no_config(self):
         added = self.cli("add", "Chat: what is a crewmate?")
         self.assertEqual(added.returncode, 0, added.stderr)

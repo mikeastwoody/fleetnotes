@@ -26,7 +26,7 @@ PRIVATE = 0o600
 """Rules file, salt, lock: only the owner reads them."""
 
 PUBLIC = 0o644
-"""The two JSON files the overlay reads: public by design."""
+"""The JSON files the overlay reads: public by design."""
 
 
 @contextlib.contextmanager

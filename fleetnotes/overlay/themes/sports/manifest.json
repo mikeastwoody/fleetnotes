@@ -1,0 +1,7 @@
+{
+  "name": "Sports newscast: the notes turn one at a time",
+  "motion": "flip",
+  "colors": {"accent": "#0b7f43", "accent-dark": "#05512a", "accent-light": "#7fe0a8"},
+  "seconds": 6,
+  "fonts": ["600 21px 'FN Barlow'", "700 40px 'FN Barlow'", "italic 800 38px 'FN Barlow'"]
+}

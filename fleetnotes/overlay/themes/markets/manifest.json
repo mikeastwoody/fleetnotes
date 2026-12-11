@@ -1,0 +1,7 @@
+{
+  "name": "Markets newscast: a headline above and a tape below",
+  "motion": "headline",
+  "colors": {"accent": "#ffa21f"},
+  "speed": 70,
+  "fonts": ["600 16px 'FN Plex'", "700 33px 'FN Plex'", "600 19px 'FN Plex Mono'"]
+}

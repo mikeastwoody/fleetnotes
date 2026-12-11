@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=968, height=132">
 <title>fleetnotes</title>
 <!--
-  fleetnotes overlay (sticky-note style): a continuous ticker, like a TV news crawl.
+  fleetnotes overlay. The default theme, "notes" (sticky-note style): a continuous ticker, like a
+  TV news crawl, described below. The other themes redraw the same data (see Themes).
   Browser source of 968x132 at scale 1.0; the visible strip is 948x112 (a 10 px margin for the
   corner radius and the shadow). Turn on "shutdown source when not visible".
   The notes move from right to left, one after another and without end: each one with its whole
@@ -15,7 +16,7 @@
   fixed on the left and the text passes behind it: with one harness, its name ("FIRSTMATE ·
   7 crewmates · 1 waiting", "CLAUDE CODE · 2 sessions"); with several, "AGENTS · 7 at work ·
   1 waiting", and each note names its harness after its state (unless its sentence already does).
-  Every 5 s it reads two public files from its own folder:
+  Every 5 s it reads the public files of its own folder (theme.json too, see Themes):
     notes.json  the captain's notes (fleetnotes add|pin|rm|...)        — fleetnotes-notes.v1
     fleet.json  public projection of the fleet (fleetnotes fleet watch) — fleetnotes-feed.v2
                 (a fleetnotes-feed.v1 feed, from fleetnotes 0.2, still draws: as Firstmate's)
@@ -31,7 +32,17 @@
   no backdrop-filter, explicit px, 10 px between body and container, overflow visible.
   Cost: only transform is animated (compositor animations, in 1 px steps so the text stays sharp);
   JavaScript works once per note that enters, never per frame.
-  ?speed=N  speed in pixels per second (20-240, 60 by default: 1 px per frame at 60 fps).
+  Themes: a folder themes/<id>/ with manifest.json, theme.css, art/ and fonts/, never code. The
+  manifest names one of the movements this page has: "crawl" (the ticker above), "flip" (one note at
+  a time) or "headline" (a headline above, a tape below). The chosen theme comes from theme.json
+  (fleetnotes theme <id>, read every 5 s) unless the URL fixes it; an unknown or unreadable one is
+  "notes", which needs no other file than this page. A theme changes how a note looks, never which
+  notes are drawn: buildView alone decides that, and every movement takes a note off at the read
+  that no longer has it or has another sentence for it, a sentence too wide for its place scrolling
+  to its end before it leaves.
+  ?theme=ID this page's theme, whatever theme.json says.
+  ?speed=N  speed in pixels per second of the ticker or the tape (20-240; each theme has its own,
+            60 for notes: 1 px per frame at 60 fps).
   ?lang=es  every visible text in Spanish ("El secondmate de Driftwood", "espera al capitán",
             "Codex en Herdr"); without it, or with any other value, English. The data and the feed
             stay the same.
@@ -228,6 +239,20 @@
   .head .attn { color: #ffb3c1; }
 
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  /* The window of a theme whose movement is not the ticker: the same box; its theme.css draws it. */
+  .stage {
+    position: relative;
+    width: 948px;
+    height: 112px;
+    border-radius: 8px;
+    overflow: hidden;
+    box-shadow: var(--shadow);
+    opacity: 0;
+    transition: opacity 0.4s ease;
+  }
+  .stage.filled { opacity: 1; }
+  .stage:not(.filled) { visibility: hidden; box-shadow: none; }
 </style>
 </head>
 <body>
@@ -242,7 +267,9 @@
   const HEAD_MAX = 260;         // px of the fixed header on the left
   const LOOKAHEAD_MS = 4000;    // each note is prepared off the strip 4 s before it enters
   const params = new URLSearchParams(location.search);
-  const SPEED = Math.min(240, Math.max(20, Number(params.get('speed')) || 60));   // px/s
+  // ?speed= if it is a number, else 0: each movement then takes its theme's.
+  const SPEED_PARAM = Number(params.get('speed')) ? Math.min(240, Math.max(20, Number(params.get('speed')))) : 0;
+  const SPEED = SPEED_PARAM || 60;   // px/s of the ticker
   const STEP_MS = 1000 / SPEED; // how long the ticker takes to move 1 px
 
   // Every text the stream shows, in its language: English, or Spanish with ?lang=es.
@@ -276,7 +303,11 @@
       sessions: n => n + (n > 1 ? ' sessions' : ' session'),
       waiting: n => n + ' waiting',
       stuck: n => n + ' stuck',
-      short: null
+      short: null,
+      category: { manual: 'Captain', needs_captain: 'Waiting', problem: 'Stuck', done: 'Done!',
+                  validating: 'Validating', running: 'Running', paused: 'Paused' },
+      nOfM: (n, m) => n + ' of ' + m,
+      captainWho: 'Captain'
     },
     es: {
       phrase: {
@@ -304,7 +335,11 @@
       waiting: n => n + (n > 1 ? ' esperan' : ' espera'),
       stuck: n => n + (n > 1 ? ' atascados' : ' atascado'),
       // the longer words leave less room for the counts: one more, shorter header for huge ones
-      short: { waiting: n => n + ' esp.', stuck: n => n + ' atasc.' }
+      short: { waiting: n => n + ' esp.', stuck: n => n + ' atasc.' },
+      category: { manual: 'Capitán', needs_captain: 'Espera', problem: 'Atasco', done: '¡Listo!',
+                  validating: 'Validando', running: 'En marcha', paused: 'En pausa' },
+      nOfM: (n, m) => n + ' de ' + m,
+      captainWho: 'Capitán'
     }
   };
   const LANG = params.get('lang') === 'es' ? 'es' : 'en';
@@ -480,11 +515,11 @@
     const uniqueId = id => { let u = id, i = 2; while (used.has(u)) u = id + '#' + i++; used.add(u); return u; };
     const mine = (m, i) => ({
       id: uniqueId('m:' + (isText(m.key) ? m.key : i)),
-      cls: 'note kind-manual' + (m.pinned === true ? ' pinned' : ''),
+      cls: 'note kind-manual' + (m.pinned === true ? ' pinned' : ''), state: 'manual',
       who: null, text: squash(m.text), meta: T.captain, dot: false });
     const f = fleetView(fleet, now);
     const theirs = (n, i) => ({
-      id: uniqueId('f:' + (isText(n.key) ? n.key : i)), cls: 'note state-' + n.state,
+      id: uniqueId('f:' + (isText(n.key) ? n.key : i)), cls: 'note state-' + n.state, state: n.state,
       who: whoFor(n),
       text: whatFor(n),
       meta: metaFor(n, now, f.sources), dot: true });
@@ -638,26 +673,635 @@
     fill();
   }
 
-  function render(manual, fleet, now) {
-    const view = buildView(manual, fleet, now);
-    const signature = JSON.stringify(view);
-    if (signature === lastSignature) return;
-    lastSignature = signature;
-    items = view.items;
-    known = new Map(view.items.concat(view.expired).map(v => [v.id, v]));
-    fitHead(items.length ? view.head : null);
-    apply();
+  // ---- Movements ---------------------------------------------------------------
+  // A movement draws the view buildView made: render(view, fresh) with the notes just done in
+  // "fresh", refit() when a font arrives late, stop() to take everything off the page.
+
+  // The ticker above, in the page's own board.
+  const crawl = {
+    render(view) {
+      items = view.items;
+      known = new Map(view.items.concat(view.expired).map(v => [v.id, v]));
+      fitHead(items.length ? view.head : null);
+      apply();
+    },
+    refit() { if (items.length) apply(); },
+    stop() {
+      items = [];
+      known = new Map();
+      fitHead(null);
+      clearBoard();
+    }
+  };
+
+  const sameSentence = (a, b) => a.id === b.id && a.who === b.who && a.text === b.text;
+  const widthOf = node => Math.ceil(node.getBoundingClientRect().width);
+
+  // One timer per name: setting it again or stopping the movement cancels it.
+  function timers() {
+    const ids = new Map();
+    const cancel = name => { clearTimeout(ids.get(name)); ids.delete(name); };
+    return {
+      after(name, ms, fn) { cancel(name); ids.set(name, setTimeout(() => { ids.delete(name); fn(); }, ms)); },
+      cancel,
+      clear() { for (const name of [...ids.keys()]) cancel(name); }
+    };
+  }
+
+  // Moves from the animation clock's "now", like the ticker's segments.
+  function play(node, frames, options) {
+    const anim = node.animate(frames, Object.assign({ fill: 'both' }, options));
+    anim.startTime = clock();
+    return anim;
+  }
+
+  const SCROLL_PX_S = 110;      // a sentence wider than its place scrolls at this speed...
+  const SCROLL_AFTER_S = 1.6;   // ...once its start has been read
+
+  function scrollToEnd(node, over, afterS) {
+    if (over > 0) {
+      play(node, [{ transform: 'translateX(0)' }, { transform: 'translateX(' + (-over) + 'px)' }],
+           { delay: afterS * 1000, duration: over / SCROLL_PX_S * 1000 });
+    }
+  }
+
+  // The card that comes in from below pushes the one before it out through the top.
+  function turn(entering, leaving, height, ms) {
+    const easing = 'cubic-bezier(0.33, 1, 0.68, 1)';
+    play(entering, [{ transform: 'translateY(' + height + 'px)' }, { transform: 'translateY(0)' }],
+         { duration: ms, easing });
+    if (leaving) {
+      play(leaving, [{ transform: 'translateY(0)' }, { transform: 'translateY(' + (-height) + 'px)' }],
+           { duration: ms, easing });
+    }
+  }
+
+  // One slot that shows one note at a time, for a movement's "build" (the card of a note) and
+  // "measure" (how far each of its lines is wider than the window). Whoever leaves the data or
+  // changes its sentence leaves the page at once, mid-turn too.
+  function rotor(opts) {
+    const t = timers();
+    let list = [];
+    let valid = [];
+    let shown = null;     // { v, node, over }
+    let leaving = null;   // the card on its way out
+    let pos = 0;
+    let held = false;     // something covers the slot: it does not turn
+
+    function dropLeaving() {
+      t.cancel('gone');
+      if (leaving) leaving.node.remove();
+      leaving = null;
+    }
+
+    function show(index) {
+      if (!list.length) return;
+      pos = index % list.length;
+      const v = list[pos];
+      dropLeaving();
+      leaving = shown;
+      const node = opts.build(v);
+      opts.window.appendChild(node);
+      const lines = opts.measure(node);
+      const over = Math.max(0, ...lines.map(l => l.over));
+      const seconds = Math.max(opts.seconds, over ? SCROLL_AFTER_S + over / SCROLL_PX_S + opts.restS : 0);
+      node.dataset.over = String(over);
+      node.dataset.seconds = seconds.toFixed(2);
+      turn(node, leaving && leaving.node, opts.height, opts.turnMs);
+      for (const l of lines) scrollToEnd(l.node, l.over, SCROLL_AFTER_S);
+      shown = { v, node, over };
+      if (leaving) t.after('gone', opts.turnMs, dropLeaving);
+      if (opts.shown) opts.shown(v, seconds, leaving !== null);
+      if (!held) t.after('next', seconds * 1000, next);
+    }
+
+    function next() {
+      // A slot with one note that fits has nowhere to turn to.
+      if (!opts.repeat && list.length === 1 && shown && !shown.over && sameSentence(shown.v, list[0])) {
+        t.after('next', opts.seconds * 1000, next);
+        return;
+      }
+      const i = list.findIndex(v => v.id === shown.v.id);
+      show(i >= 0 ? i + 1 : pos);
+    }
+
+    // Whether the window or the font changed what has to scroll: then the card starts again.
+    function refit() {
+      if (!shown) return false;
+      const over = Math.max(0, ...opts.measure(shown.node).map(l => l.over));
+      if (over === shown.over) return false;
+      shown.node.remove();
+      shown = null;
+      show(pos);
+      return true;
+    }
+
+    return {
+      // "all": every note there is; "turns": those the slot turns through.
+      set(turns, all) {
+        list = turns;
+        valid = all;
+        const find = v => valid.find(x => sameSentence(x, v));
+        if (leaving && !find(leaving.v)) dropLeaving();
+        if (!shown) { show(0); return; }
+        const now = find(shown.v);
+        if (!now) {
+          shown.node.remove();
+          shown = null;
+          show(pos);
+          return;
+        }
+        const i = list.findIndex(v => v.id === now.id);
+        if (i >= 0) pos = i;
+        shown.v = now;
+        if (opts.update) opts.update(shown.node, now);
+        refit();
+      },
+      show(id) {
+        const i = list.findIndex(v => v.id === id);
+        show(i >= 0 ? i : pos);
+      },
+      hold() { held = true; t.cancel('next'); },
+      release() { held = false; },
+      refit,
+      current() { return shown && shown.v; },
+      clear() {
+        t.clear();
+        if (shown) shown.node.remove();
+        dropLeaving();
+        shown = null;
+        held = false;
+        pos = 0;
+      }
+    };
+  }
+
+  // The header's counts for a movement: the longest variant whose draw() fits.
+  function fitCounts(variants, draw) {
+    for (const v of variants) if (draw(v)) return;
+  }
+
+  // flip: one note at a time. A tag with its state, who and what in the middle, the counts at the
+  // right and a bar that fills while the note is up. A note just done comes in behind a banner.
+  function flipMovement(theme, stage) {
+    const HEIGHT = 104, TURN_MS = 450, SWEEP_MS = 600, STING_MS = 1500, CAT_MAX = 160, SCORE_MAX = 330;
+    const tagbox = el('div', 'tagbox'), tag = el('div', 'tag'), cat = el('div', 'cat'), of = el('div', 'of');
+    const sweep = el('div', 'sweep'), lane = el('div', 'lane'), win = el('div', 'window');
+    const score = el('div', 'score'), progress = el('div', 'progress'), bar = el('i');
+    tag.append(cat, of, sweep);
+    tagbox.append(el('div', 'edge'), tag);
+    lane.append(win);
+    progress.append(bar);
+    stage.append(el('div', 'art'), tagbox, lane, score, progress);
+
+    const t = timers();
+    let list = [];
+    let category = null;
+    let barAnim = null;
+    let queue = [];       // ids of the notes just done that still wait for their banner
+    let sting = null;
+    let resting = false;  // the note of the last banner is having its time before the next one
+
+    function setCategory(v) {
+      const same = list.filter(x => x.state === v.state);
+      of.textContent = T.nOfM(same.findIndex(x => x.id === v.id) + 1, same.length);
+      cat.textContent = T.category[v.state];
+      cat.style.fontSize = '';
+      const w = widthOf(cat);
+      if (w > CAT_MAX) cat.style.fontSize = Math.floor(38 * CAT_MAX / w) + 'px';
+    }
+
+    function showCategory(v, swept) {
+      const changed = category !== null && category !== v.state;
+      category = v.state;
+      t.cancel('category');
+      if (changed && swept) {
+        play(sweep, [{ transform: 'translateX(-340px)' }, { transform: 'translateX(260px)' }],
+             { duration: SWEEP_MS });
+        t.after('category', SWEEP_MS / 2, () => setCategory(v));
+      } else {
+        setCategory(v);
+      }
+    }
+
+    const slot = rotor({
+      window: win, height: HEIGHT, turnMs: TURN_MS, seconds: theme.seconds, restS: 1.2, repeat: true,
+      build(v) {
+        const card = el('div', 'card'), l1 = el('div', 'l1'), l2 = el('div', 'l2');
+        if (v.who) l1.append(el('span', 'who', v.who));
+        l1.append(el('span', 'status', v.meta));
+        l2.append(el('span', 'what', v.text));
+        card.append(l1, l2);
+        return card;
+      },
+      // The first line stays still: its type shrinks to fit, and only past that does it scroll.
+      measure(card) {
+        const [l1, l2] = card.children;
+        l1.style.fontSize = '';
+        const wide = widthOf(l1);
+        if (wide > win.clientWidth) l1.style.fontSize = Math.max(16, Math.floor(21 * win.clientWidth / wide)) + 'px';
+        return [l1, l2].map(node => ({ node, over: Math.max(0, widthOf(node) - win.clientWidth) }));
+      },
+      update(card, v) {
+        card.querySelector('.status').textContent = v.meta;
+        showCategory(v, true);
+      },
+      shown(v, seconds, turned) {
+        showCategory(v, turned && !sting);
+        barAnim = play(bar, [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: seconds * 1000 });
+      }
+    });
+
+    function drawScore(variants) {
+      score.textContent = '';
+      fitCounts(variants || [], v => {
+        score.textContent = '';
+        for (const [i, line] of [v.crew, ...v.attn].entries()) {
+          const cell = el('div', i ? 'attn' : 'total');
+          const cut = line.indexOf(' ');
+          cell.append(el('b', '', line.slice(0, cut)), el('span', '', line.slice(cut + 1)));
+          score.append(cell);
+        }
+        return score.offsetWidth <= SCORE_MAX;
+      });
+    }
+
+    function endSting() {
+      t.cancel('behind');
+      t.cancel('sting');
+      t.cancel('rest');
+      resting = false;
+      if (sting) sting.node.remove();
+      sting = null;
+      slot.release();
+    }
+
+    function nextSting() {
+      const id = queue.shift();
+      const node = el('div', 'sting'), back = el('i', 's1'), front = el('i', 's2');
+      const word = el('b', '', T.category.done);
+      node.append(back, front, word);
+      stage.append(node);
+      sting = { node, id };
+      const slide = (x) => ({ transform: 'translateX(' + x + 'px) skewX(-18deg)' });
+      play(back, [slide(-1500), Object.assign({ offset: 0.45 }, slide(0)), Object.assign({ offset: 0.62 }, slide(0)),
+                  slide(1500)], { duration: STING_MS });
+      play(front, [slide(-1560), Object.assign({ offset: 0.5 }, slide(-160)), Object.assign({ offset: 0.58 }, slide(-160)),
+                   slide(1540)], { duration: STING_MS });
+      play(word, [{ opacity: 0 }, { opacity: 0, offset: 0.22 }, { opacity: 1, offset: 0.33 },
+                  { opacity: 1, offset: 0.66 }, { opacity: 0, offset: 0.77 }, { opacity: 0 }], { duration: STING_MS });
+      slot.hold();
+      // The note changes behind the banner, while it covers the strip.
+      let seconds = theme.seconds;
+      t.after('behind', STING_MS * 0.55, () => {
+        slot.release();
+        slot.show(id);
+        seconds = Number(win.lastChild.dataset.seconds);
+      });
+      t.after('sting', STING_MS, () => {
+        endSting();
+        if (!queue.length) return;
+        resting = true;     // up to just before the slot would turn
+        t.after('rest', seconds * 1000 - STING_MS * 0.45 - 100, () => { resting = false; nextSting(); });
+      });
+    }
+
+    function reset() {
+      endSting();
+      queue = [];
+      slot.clear();
+      t.clear();
+      if (barAnim) barAnim.cancel();
+      category = null;
+      cat.textContent = '';
+      of.textContent = '';
+      score.textContent = '';
+      stage.classList.remove('filled');
+    }
+
+    return {
+      render(view, fresh) {
+        list = view.items;
+        if (!list.length) { reset(); return; }
+        drawScore(view.head);
+        stage.classList.add('filled');
+        const there = new Set(list.map(v => v.id));
+        const cut = sting && !there.has(sting.id);   // its note left: so does the banner
+        if (cut) endSting();
+        slot.set(list, list);
+        if (cut) slot.show(slot.current().id);
+        queue = queue.filter(id => there.has(id)).concat(fresh.map(v => v.id));
+        if (queue.length && !sting && !resting) nextSting();
+      },
+      refit() { if (list.length) slot.refit(); },
+      stop() { reset(); stage.remove(); }
+    };
+  }
+
+  // headline: a headline above turns through what needs attention (every note, when none does) and a
+  // tape below carries them all. A note just done covers the headline with its banner.
+  function headlineMovement(theme, stage) {
+    const HEIGHT = 66, TURN_MS = 400, TAG_MAX = 164, FLASH_S = 3.5, FLASH_SCROLL_AFTER_S = 1.2, FLASH_OUT_MS = 400;
+    const LEADS = { manual: true, needs_captain: true, problem: true, done: true };
+    const top = el('div', 'top'), tag = el('div', 'tag'), main = el('div', 'main'), win = el('div', 'window');
+    const time = el('div', 'clock'), tape = el('div', 'tape'), track = el('div', 'track');
+    main.append(el('div', 'art'), win);
+    top.append(tag, main, time);
+    tape.append(track);
+    stage.append(top, el('div', 'rule'), tape);
+
+    const t = timers();
+    const format = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    const speed = SPEED_PARAM || theme.speed;
+    let list = [];
+    let queue = [];
+    let flash = null;             // { v, node }
+    let run = null;               // the tape's lap: { anim, start, width, spots: [{ id, left, width }] }
+
+    function line(v) {
+      const node = el('div', 'line');
+      if (v.who) node.append(el('span', 'who', v.who + ':'));
+      node.append(el('span', 'what', v.text));
+      return node;
+    }
+
+    const slot = rotor({
+      window: win, height: HEIGHT, turnMs: TURN_MS, seconds: 6, restS: 1.4, repeat: false,
+      build(v) {
+        const card = el('div', 'card');
+        card.append(line(v));
+        return card;
+      },
+      measure(card) {
+        const node = card.firstChild;
+        return [{ node, over: Math.max(0, widthOf(node) - win.clientWidth) }];
+      }
+    });
+
+    function drawTag(variants) {
+      tag.textContent = '';
+      tag.hidden = !variants;
+      fitCounts(variants || [], v => {
+        for (const lines of [[[v.crew, ...v.attn].join(' · ')], [v.crew, v.attn.join(' · ')]]) {
+          tag.textContent = '';
+          tag.append(el('b', '', v.title));
+          for (const text of lines.filter(Boolean)) tag.append(el('span', '', text));
+          if ([...tag.children].every(c => widthOf(c) <= TAG_MAX)) return true;
+        }
+        return false;
+      });
+    }
+
+    function quote(v) {
+      const node = el('div', 'q state-' + v.state);
+      node.append(el('i', 'sym'), el('span', 'who', v.who || T.captainWho), el('span', 'what', v.text));
+      if (v.state !== 'manual') node.append(el('span', 'status', v.meta));
+      return node;
+    }
+
+    // Redraws the tape without a jump: the note at the left edge stays where it was, or, if it left
+    // the data, the next one that is still there takes its place.
+    function drawTape() {
+      let anchor = null;
+      if (run) {
+        const offset = (Math.max(0, clock() - run.start) * speed / 1000) % run.width;
+        const first = run.spots.findIndex(s => s.left + s.width > offset);
+        anchor = { offset, order: run.spots.slice(first).concat(run.spots.slice(0, first)) };
+        run.anim.cancel();
+      }
+      track.textContent = '';
+      const lap = list.map(quote);
+      track.append(...lap);
+      const width = Math.max(1, widthOf(track));
+      const spots = lap.map((node, i) => ({ id: list[i].id, left: node.offsetLeft, width: node.offsetWidth }));
+      for (let i = 0; i < Math.ceil(BOARD_W / width) + 1; i++) track.append(...list.map(quote));
+      let offset = 0;
+      if (anchor) {
+        for (const [i, old] of anchor.order.entries()) {
+          const now = spots.find(s => s.id === old.id);
+          if (!now) continue;
+          const inside = i === 0 ? Math.min(now.width - 1, anchor.offset - old.left) : 0;
+          offset = now.left + inside;
+          break;
+        }
+      }
+      const start = clock() - offset / speed * 1000;
+      const anim = track.animate(
+        [{ transform: 'translateX(0)' }, { transform: 'translateX(' + (-width) + 'px)' }],
+        { duration: width / speed * 1000, iterations: Infinity, easing: 'steps(' + width + ', end)' });
+      anim.startTime = start;
+      track.dataset.lap = String(width);
+      run = { anim, start, width, spots };
+    }
+
+    function dropFlash() {
+      t.cancel('behind');
+      t.cancel('flash');
+      if (flash) flash.node.remove();
+      flash = null;
+      slot.release();
+    }
+
+    function nextFlash() {
+      let v;
+      while (queue.length && !v) {
+        const id = queue.shift();
+        v = list.find(x => x.id === id);
+      }
+      if (!v) return false;
+      const node = el('div', 'flash'), bg = el('div', 'bg'), tx = el('div', 'tx'), room = el('div', 'window');
+      const words = line(v);
+      room.append(words);
+      tx.append(el('span', 'badge', T.category.done), room);
+      node.append(bg, tx);
+      main.append(node);
+      const over = Math.max(0, widthOf(words) - room.clientWidth);
+      const seconds = Math.max(FLASH_S, over ? FLASH_SCROLL_AFTER_S + over / SCROLL_PX_S + 1.4 : 0);
+      node.dataset.over = String(over);
+      node.dataset.seconds = seconds.toFixed(2);
+      const out = seconds * 1000 - FLASH_OUT_MS;
+      play(bg, [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 350, easing: 'ease-out' });
+      play(tx, [{ opacity: 0 }, { opacity: 1 }], { delay: 250, duration: 160 });
+      scrollToEnd(words, over, FLASH_SCROLL_AFTER_S);
+      // Its words go first, then the banner slides off the headline of the same note.
+      play(tx, [{ opacity: 1 }, { opacity: 0 }], { delay: out, duration: 150, fill: 'forwards' });
+      play(node, [{ transform: 'translateX(0)' }, { transform: 'translateX(100%)' }],
+           { delay: out + 150, duration: FLASH_OUT_MS - 150, easing: 'ease-in', fill: 'forwards' });
+      flash = { v, node };
+      slot.hold();
+      t.after('behind', out - TURN_MS - 100, () => { slot.release(); slot.show(v.id); });
+      t.after('flash', seconds * 1000, () => {
+        dropFlash();
+        nextFlash();
+      });
+      return true;
+    }
+
+    function tellTime() {
+      const now = Date.now();
+      time.textContent = format.format(now);
+      t.after('clock', 60000 - now % 60000 + 50, tellTime);
+    }
+
+    function reset() {
+      dropFlash();
+      queue = [];
+      slot.clear();
+      t.clear();
+      if (run) run.anim.cancel();
+      run = null;
+      track.textContent = '';
+      tag.textContent = '';
+      time.textContent = '';
+      stage.classList.remove('filled');
+    }
+
+    return {
+      render(view, fresh) {
+        list = view.items;
+        if (!list.length) { reset(); return; }
+        drawTag(view.head);
+        tellTime();
+        stage.classList.add('filled');
+        const cut = flash && !list.some(v => sameSentence(v, flash.v));
+        if (cut) dropFlash();
+        const leads = list.filter(v => has(LEADS, v.state));
+        slot.set(leads.length ? leads : list, list);
+        if (cut) slot.show(slot.current().id);
+        drawTape();
+        queue = queue.concat(fresh.map(v => v.id));
+        if (queue.length && !flash) nextFlash();
+      },
+      refit() {
+        if (!list.length) return;
+        slot.refit();
+        drawTape();
+      },
+      stop() { reset(); stage.remove(); }
+    };
+  }
+
+  // ---- Themes ------------------------------------------------------------------
+  const MOVEMENTS = { crawl: null, flip: flipMovement, headline: headlineMovement };
+  const DEFAULT_THEME = { id: 'notes', motion: 'crawl' };   // built into this page: nothing to load
+  const THEME_SCHEMA = 'fleetnotes-theme.v1';
+  const THEME_ID = /^[a-z][a-z0-9-]{0,31}$/;                // it names a folder in a URL
+  const THEME_COLORS = ['accent', 'accent-dark', 'accent-light'];
+  const THEME_FONT = /^(italic )?[1-9]00 \d{1,3}px '[A-Za-z0-9 ]+'$/;
+  const THEME_WAIT_MS = 3000;
+  const FIXED_THEME = params.get('theme');
+
+  let theme = DEFAULT_THEME;
+  let movement = crawl;
+  let styleLink = null;
+  let latest = { head: null, items: [], expired: [] };
+  let seenDone = null;      // ids already celebrated; null until the first view is drawn
+  let started = false;
+  let loading = false;
+
+  function chosenTheme(file) {
+    if (FIXED_THEME) return FIXED_THEME;
+    return file && file !== BROKEN && file.schema === THEME_SCHEMA && isText(file.theme)
+      ? file.theme : DEFAULT_THEME.id;
+  }
+
+  function within(promise, ms) {
+    return Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(false), ms))]);
+  }
+
+  function number(v, low, high, fallback) {
+    return Number.isFinite(v) ? Math.min(high, Math.max(low, v)) : fallback;
+  }
+
+  // The theme "id" ready to draw, or null if there is no such theme or it cannot be read.
+  async function loadTheme(id) {
+    if (id === DEFAULT_THEME.id) return DEFAULT_THEME;
+    if (!THEME_ID.test(id)) return null;
+    const folder = 'themes/' + id + '/';
+    const manifest = await readJson(folder + 'manifest.json');
+    if (!manifest || manifest === BROKEN || !has(MOVEMENTS, manifest.motion)) return null;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = folder + 'theme.css';
+    const styled = new Promise(resolve => { link.onload = () => resolve(true); link.onerror = () => resolve(false); });
+    document.head.appendChild(link);
+    if (!await within(styled, THEME_WAIT_MS)) { link.remove(); return null; }
+    const fonts = (Array.isArray(manifest.fonts) ? manifest.fonts : []).filter(f => THEME_FONT.test(f));
+    await within(Promise.all(fonts.map(f => document.fonts.load(f))), THEME_WAIT_MS).catch(() => {});
+    const colors = isObject(manifest.colors) ? manifest.colors : {};
+    return { id, motion: manifest.motion, link,
+             colors: THEME_COLORS.filter(k => /^#[0-9a-f]{6}$/i.test(colors[k])).map(k => [k, colors[k]]),
+             seconds: number(manifest.seconds, 3, 10, 6),
+             speed: number(manifest.speed, 20, 240, 60) };
+  }
+
+  function useTheme(next) {
+    movement.stop();
+    if (styleLink) styleLink.remove();
+    styleLink = next.link || null;
+    theme = next;
+    if (next.motion === 'crawl') {
+      board.removeAttribute('style');
+      movement = crawl;
+    } else {
+      board.style.display = 'none';
+      const stage = el('div', 'stage ' + next.motion);
+      stage.dataset.theme = next.id;
+      for (const [key, value] of next.colors) stage.style.setProperty('--' + key, value);
+      document.body.insertBefore(stage, board);
+      movement = MOVEMENTS[next.motion](next, stage);
+    }
+    lastSignature = '';
+    draw();
+  }
+
+  // Takes the page to the wanted theme, the notes one when it cannot be had.
+  async function changeTheme(id) {
+    if (loading || id === theme.id) return;
+    loading = true;
+    try {
+      const next = await loadTheme(id).catch(() => null) || DEFAULT_THEME;
+      if (next.id !== theme.id) useTheme(next);
+    } finally {
+      loading = false;
+    }
+  }
+
+  // The latest view, in the current theme.
+  function draw() {
+    if (!started) return;
+    try {
+      const signature = JSON.stringify(latest);
+      if (signature === lastSignature) return;
+      lastSignature = signature;
+      const done = latest.items.filter(v => v.state === 'done');
+      const fresh = seenDone === null ? [] : done.filter(v => !seenDone.has(v.id));
+      seenDone = seenDone || new Set();
+      for (const v of done) seenDone.add(v.id);
+      movement.render(latest, fresh);
+    } catch (e) {
+      lastSignature = '';
+      movement.stop();              // any odd data: draw nothing
+      if (movement !== crawl) {     // its stage is gone: the next read loads the theme again
+        theme = { id: null };
+        movement = crawl;
+      }
+    }
   }
 
   async function tick() {
-    const [manual, fleet] = await Promise.all([readJson('notes.json'), readJson('fleet.json')]);
+    const [manual, fleet, file] = await Promise.all([
+      readJson('notes.json'), readJson('fleet.json'), FIXED_THEME ? null : readJson('theme.json')]);
     try {
-      render(manual, fleet, Date.now());
+      latest = buildView(manual, fleet, Date.now());
     } catch (e) {
-      items = [];
-      lastSignature = '';
-      fitHead(null);
-      clearBoard();                   // any odd data: draw nothing
+      latest = { head: null, items: [], expired: [] };   // any odd data: draw nothing
+    }
+    draw();                       // what is on screen follows the data before any theme is loaded
+    await changeTheme(chosenTheme(file));
+    if (!started && !loading) {   // the first view waits for its theme, so no other one flashes by
+      started = true;
+      draw();
     }
   }
 
@@ -668,8 +1312,8 @@
   Promise.race([Promise.all(FONTS.map(f => document.fonts.load(f))),
                 new Promise(resolve => setTimeout(resolve, 3000))])
     .catch(() => {}).then(tick).catch(() => {}).finally(() => board.classList.add('ready'));
-  // If a font arrives late, the segments that have not entered yet are measured again with it.
-  document.fonts.addEventListener('loadingdone', () => { if (items.length) apply(); });
+  // If a font arrives late, what has not been read yet is measured again with it.
+  document.fonts.addEventListener('loadingdone', () => { if (started) movement.refit(); });
   setInterval(tick, POLL_MS);
 </script>
 </body>
