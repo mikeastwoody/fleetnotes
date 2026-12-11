@@ -111,7 +111,7 @@ class ServerTest(unittest.TestCase):
         for path, kind in (("/themes/sports/manifest.json", "application/json"),
                            ("/themes/sports/theme.css?t=1", "text/css; charset=utf-8"),
                            ("/themes/sports/fonts/BarlowCondensed-700.woff2", "font/woff2"),
-                           ("/themes/markets/art/panel.svg", "image/svg+xml"),
+                           ("/themes/markets/art/panel.webp", "image/webp"),
                            ("/themes/markets/fonts/OFL.txt", "text/plain; charset=utf-8")):
             with self.subTest(path=path):
                 status, headers, body = self.request("GET", path)
@@ -122,7 +122,7 @@ class ServerTest(unittest.TestCase):
     def test_nothing_else_of_the_themes_is_served(self):
         for path in ("/themes", "/themes/", "/themes/sports", "/themes/sports/", "/themes/sports/fonts/",
                      "/themes/sports/../../../server.py", "/themes/sports/fonts/../../notes/theme.css",
-                     "/themes/%73ports/theme.css", "/themes/sports/art/missing.svg", "/themes.py",
+                     "/themes/%73ports/theme.css", "/themes/sports/art/missing.webp", "/themes.py",
                      "/server.py", "/overlay/themes/sports/theme.css"):
             with self.subTest(path=path):
                 self.assertEqual(self.request("GET", path)[0], 404)

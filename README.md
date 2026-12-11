@@ -55,7 +55,7 @@ fleetnotes theme sports     # an open overlay changes within 5 s; OBS needs no c
 
 To give one browser source its own theme, whatever you choose in the terminal, add `?theme=sports` to its URL.
 
-A theme only changes how the notes look. What reaches the screen is decided the same way in all three: a note you remove, a project you deny or `fleetnotes off` leaves at the overlay's next read, and a sentence too wide for its place scrolls to its end before it leaves. A theme is a folder of style, art and fonts in [`fleetnotes/overlay/themes`](fleetnotes/overlay/themes), never code.
+A theme only changes how the notes look. What reaches the screen is decided the same way in all three: a note you remove, a project you deny or `fleetnotes off` leaves at the overlay's next read, and a sentence too wide for its place scrolls to its end before it leaves. A theme is a folder of style, art and fonts in [`fleetnotes/overlay/themes`](fleetnotes/overlay/themes), never code. The backgrounds behind the sentences of `sports` and `markets` are pictures generated with Higgsfield, darkened so the words over them stay readable.
 
 ## Captain's notes
 

@@ -14,7 +14,7 @@
   font-family: 'FN Barlow', 'Arial Narrow', system-ui, sans-serif;
 }
 .flip::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--accent); z-index: 4; }
-.flip .art { position: absolute; inset: 0; background: url('art/stadium.svg') 0 0 / 100% 100%; }
+.flip .art { position: absolute; inset: 0; background: url('art/stadium.webp') center / cover; }
 
 /* The tag keeps 196 px of the row and draws 214: its slant lies over the lane's left margin. */
 .flip .tagbox { position: relative; flex: 0 0 196px; z-index: 2; }

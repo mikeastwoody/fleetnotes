@@ -14,7 +14,7 @@
 .headline .tag b { width: max-content; font-size: 23px; line-height: 26px; font-weight: 700; letter-spacing: 0.4px; }
 .headline .tag span { width: max-content; font-size: 16px; line-height: 19px; font-weight: 600; }
 .headline .main { position: relative; flex: 1 1 auto; min-width: 0; overflow: hidden; background: linear-gradient(180deg, #10306a 0%, #0a2150 60%, #081a40 100%); }
-.headline .art { position: absolute; inset: 0; background: url('art/panel.svg') 0 0 / 100% 100%; }
+.headline .art { position: absolute; inset: 0; background: url('art/panel.webp') center / cover; }
 .headline .window { position: absolute; left: 20px; right: 16px; top: 0; bottom: 0; overflow: hidden; }
 .headline .card { position: absolute; inset: 0; display: flex; align-items: center; white-space: nowrap; }
 .headline .line { width: max-content; font-size: 33px; line-height: 40px; font-weight: 700; letter-spacing: -0.1px; padding-right: 2px; }

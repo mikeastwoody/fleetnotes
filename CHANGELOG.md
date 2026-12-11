@@ -5,6 +5,7 @@
 - Themes: `fleetnotes theme` lists them and `fleetnotes theme <id>` picks one; an open overlay changes within 5 s, and `?theme=<id>` in a browser source's URL wins over the command. `notes`, the default, is the sticky-note ticker, unchanged.
 - `sports`: a sports newscast that turns one note at a time, with the state, the fleet's counts and a banner for a note just done.
 - `markets`: a markets newscast with a headline above, a tape of every note below and the local time.
+- `sports` and `markets` draw a background picture behind the sentence (a night stadium, a blue chart panel), generated with Higgsfield.
 - In all themes the same notes reach the screen as before, and no sentence is cut.
 - New `theme.json` (`fleetnotes-theme.v1`) in the output folder; `fleetnotes serve` also answers it and the packaged themes' files. See [docs/contracts.md](docs/contracts.md).
 
