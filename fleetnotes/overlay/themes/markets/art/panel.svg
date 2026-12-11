@@ -1,8 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="674" height="66" viewBox="0 0 674 66" preserveAspectRatio="none">
-  <g stroke="#fff" stroke-opacity=".07">
-    <path d="M0 16.5H674M0 33.5H674M0 50.5H674"/>
-    <path d="M84.5 0V66M168.5 0V66M252.5 0V66M336.5 0V66M420.5 0V66M504.5 0V66M588.5 0V66"/>
-  </g>
-  <path d="M0 58L60 50L110 54L170 38L230 44L300 26L360 34L430 20L500 28L560 12L620 18L674 6V66H0Z" fill="#4f8fff" opacity=".13"/>
-  <path d="M0 58L60 50L110 54L170 38L230 44L300 26L360 34L430 20L500 28L560 12L620 18L674 6" fill="none" stroke="#7fb0ff" stroke-opacity=".35" stroke-width="1.5"/>
-</svg>

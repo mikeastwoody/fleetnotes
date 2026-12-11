@@ -66,6 +66,28 @@ ENDS = r"""(() => {
   return { started, ended, hidden, seconds: Number(document.querySelector('.stage .window .card').dataset.seconds) };
 })()"""
 
+# The background the theme draws behind its sentence: its file, its size, the relative luminance of its
+# lightest pixel, and of each colour of the words over it, all as the browser decodes and computes them.
+ART = r"""(async () => {
+  const url = getComputedStyle(document.querySelector('.stage .art')).backgroundImage.slice(5, -2);
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const canvas = Object.assign(document.createElement('canvas'), { width: img.naturalWidth, height: img.naturalHeight });
+  const draw = canvas.getContext('2d');
+  draw.drawImage(img, 0, 0);
+  const px = draw.getImageData(0, 0, canvas.width, canvas.height).data;
+  const lin = v => v <= 10 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4;
+  const lum = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  let lightest = 0;
+  for (let i = 0; i < px.length; i += 4) lightest = Math.max(lightest, lum(px[i], px[i + 1], px[i + 2]));
+  const words = [...document.querySelectorAll('.stage .window .card *')].filter(e => !e.children.length && e.textContent);
+  return {
+    file: new URL(url).pathname, size: [img.naturalWidth, img.naturalHeight], lightest,
+    words: words.map(e => [e.textContent, lum(...getComputedStyle(e).color.match(/\d+/g).slice(0, 3).map(Number))]),
+  };
+})()"""
+
 NOTES_OFF = {"schema": "fleetnotes-notes.v1", "off": True, "notes": []}
 NO_NOTES = {"schema": "fleetnotes-notes.v1", "off": False, "notes": []}
 
@@ -240,6 +262,22 @@ class ThemeTest(unittest.TestCase):
                     later = self.at(chrome, read_by + 3000)["cards"]
                     self.assertNotIn(first, later)
 
+    # -- art ------------------------------------------------------------------------------------
+
+    # Intent: each newscast has a picture behind its sentence, and the words over it stay readable.
+    def test_every_word_over_a_background_picture_contrasts_with_its_lightest_pixel(self):
+        self.write(fleet=fleet([note("a1", "needs_captain", "a job")]))
+        for theme, art in (("sports", "stadium.webp"), ("markets", "panel.webp")):
+            with self.subTest(theme=theme):
+                chrome = self.open(f"?theme={theme}")
+                self.at(chrome, 1000)
+                seen = chrome.evaluate(ART)
+                self.assertEqual((seen["file"], seen["size"]), (f"/themes/{theme}/art/{art}", [3840, 224]))
+                self.assertTrue(seen["words"])
+                for text, light in seen["words"]:
+                    # WCAG contrast of normal text: 4.5 to 1 or more.
+                    self.assertGreaterEqual((light + 0.05) / (seen["lightest"] + 0.05), 4.5, text)
+
     # -- sports ---------------------------------------------------------------------------------
 
     def test_sports_turns_one_note_at_a_time_with_its_state_and_the_counts(self):
@@ -378,6 +416,16 @@ class ThemeFolderTest(unittest.TestCase):
                 self.assertLessEqual(set(manifest), {"name", "motion", "colors", "seconds", "speed", "fonts"})
                 self.assertIn(manifest["motion"], ("crawl", "flip", "headline"))
                 self.assertLessEqual(set(manifest.get("colors", {})), {"accent", "accent-dark", "accent-light"})
+
+    # Intent: a background picture stays light enough for a browser source: under 200 KB.
+    def test_every_background_picture_is_a_webp_under_200_kb(self):
+        for theme, art in (("sports", "stadium.webp"), ("markets", "panel.webp")):
+            with self.subTest(theme=theme):
+                path = os.path.join(THEMES_DIR, theme, "art", art)
+                with open(path, "rb") as f:
+                    head = f.read(12)
+                self.assertEqual((head[:4], head[8:]), (b"RIFF", b"WEBP"))
+                self.assertLess(os.path.getsize(path), 200_000)
 
     def test_no_theme_holds_code_and_every_font_folder_has_its_licence(self):
         for folder, _, names in os.walk(THEMES_DIR):
