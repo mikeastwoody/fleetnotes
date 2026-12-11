@@ -273,6 +273,41 @@ class ThemeTest(unittest.TestCase):
         self.assertEqual((page["sting"], page["category"]), (0, "Done!"))
         self.assertIn("fresh news", page["cards"][-1])
 
+    # Bug: with two notes done at once, the banner of the second one played after a read had taken it
+    # away or put it back to work.
+    def test_no_banner_for_a_waiting_note_that_a_read_takes_away_or_puts_back_to_work(self):
+        first = [note("a1", label="a job")]
+        # The newest gets its banner first, so the older one is the one that waits.
+        done = [note("a2", "done", "newest news", changed=1), note("a3", "done", "older news", changed=2)]
+        cases = {"removed": [], "back to work": [note("a3", label="older news")]}
+        for theme, banner, check_at in (("sports", "sting", 11_800), ("markets", "flash", 10_100)):
+            for name, left in cases.items():
+                with self.subTest(theme=theme, case=name):
+                    self.write(fleet=fleet(first))
+                    chrome = self.open(f"?theme={theme}")
+                    self.at(chrome, 100)
+                    self.write(fleet=fleet(first + done))
+                    self.at(chrome, 5100)
+                    self.write(fleet=fleet(first + done[:1] + left))
+                    page = self.at(chrome, check_at)
+                    self.assertFalse(page[banner], page)
+
+    # Intent: every newly done note gets the banner. Bug: one that went back to work and was done again
+    # (each turn of an agent session) got none until the page was reloaded.
+    def test_a_note_done_again_gets_the_banner_again_but_not_after_a_read_without_the_feed(self):
+        working = fleet([note("a1", label="a job")])
+        done = fleet([note("a1", "done", "a job", changed=1)])
+        for theme, banner in (("sports", "sting"), ("markets", "flash")):
+            with self.subTest(theme=theme):
+                self.write(fleet=working)
+                chrome = self.open(f"?theme={theme}")
+                self.at(chrome, 100)
+                for read, (feed, shown) in enumerate(((done, True), (working, False), (done, True),
+                                                      (None, False), (done, False)), 1):
+                    self.write(fleet=feed)
+                    page = self.at(chrome, read * 5000 + 100)
+                    self.assertEqual(bool(page[banner]), shown, (read, page))
+
     # -- markets --------------------------------------------------------------------------------
 
     def test_markets_headlines_what_needs_attention_and_tapes_every_note(self):

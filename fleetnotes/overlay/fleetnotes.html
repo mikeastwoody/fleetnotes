@@ -260,14 +260,14 @@
 
 <script>
   // ---- Deterministic rules ---------------------------------------------------
-  const POLL_MS = 5000;         // how often the two files are read
+  const POLL_MS = 5000;         // how often the public files are read
   const STALE_SECONDS = 180;    // an older fleet feed is not drawn (fails closed)
   const DONE_VISIBLE_MIN = 10;  // a "done!" is celebrated for 10 min, then it goes
   const BOARD_W = 948;          // width of the ticker's window
   const HEAD_MAX = 260;         // px of the fixed header on the left
   const LOOKAHEAD_MS = 4000;    // each note is prepared off the strip 4 s before it enters
   const params = new URLSearchParams(location.search);
-  // ?speed= if it is a number, else 0: each movement then takes its theme's.
+  // ?speed= if it is a number, else 0: the markets tape then takes its theme's, the ticker 60.
   const SPEED_PARAM = Number(params.get('speed')) ? Math.min(240, Math.max(20, Number(params.get('speed')))) : 0;
   const SPEED = SPEED_PARAM || 60;   // px/s of the ticker
   const STEP_MS = 1000 / SPEED; // how long the ticker takes to move 1 px
@@ -695,6 +695,8 @@
   };
 
   const sameSentence = (a, b) => a.id === b.id && a.who === b.who && a.text === b.text;
+  // A banner is only for a note that is done in the view being drawn.
+  const doneIds = list => new Set(list.filter(v => v.state === 'done').map(v => v.id));
   const widthOf = node => Math.ceil(node.getBoundingClientRect().width);
 
   // One timer per name: setting it again or stopping the movement cancels it.
@@ -836,15 +838,10 @@
     };
   }
 
-  // The header's counts for a movement: the longest variant whose draw() fits.
-  function fitCounts(variants, draw) {
-    for (const v of variants) if (draw(v)) return;
-  }
-
   // flip: one note at a time. A tag with its state, who and what in the middle, the counts at the
   // right and a bar that fills while the note is up. A note just done comes in behind a banner.
   function flipMovement(theme, stage) {
-    const HEIGHT = 104, TURN_MS = 450, SWEEP_MS = 600, STING_MS = 1500, CAT_MAX = 160, SCORE_MAX = 330;
+    const HEIGHT = 104, TURN_MS = 450, SWEEP_MS = 600, STING_MS = 1500, CAT_MAX = 160;
     const tagbox = el('div', 'tagbox'), tag = el('div', 'tag'), cat = el('div', 'cat'), of = el('div', 'of');
     const sweep = el('div', 'sweep'), lane = el('div', 'lane'), win = el('div', 'window');
     const score = el('div', 'score'), progress = el('div', 'progress'), bar = el('i');
@@ -912,18 +909,16 @@
       }
     });
 
+    // The first variant has a number and its word in every count; its three cells always fit.
     function drawScore(variants) {
       score.textContent = '';
-      fitCounts(variants || [], v => {
-        score.textContent = '';
-        for (const [i, line] of [v.crew, ...v.attn].entries()) {
-          const cell = el('div', i ? 'attn' : 'total');
-          const cut = line.indexOf(' ');
-          cell.append(el('b', '', line.slice(0, cut)), el('span', '', line.slice(cut + 1)));
-          score.append(cell);
-        }
-        return score.offsetWidth <= SCORE_MAX;
-      });
+      if (!variants) return;
+      for (const [i, line] of [variants[0].crew, ...variants[0].attn].entries()) {
+        const cell = el('div', i ? 'attn' : 'total');
+        const cut = line.indexOf(' ');
+        cell.append(el('b', '', line.slice(0, cut)), el('span', '', line.slice(cut + 1)));
+        score.append(cell);
+      }
     }
 
     function endSting() {
@@ -962,7 +957,10 @@
         endSting();
         if (!queue.length) return;
         resting = true;     // up to just before the slot would turn
-        t.after('rest', seconds * 1000 - STING_MS * 0.45 - 100, () => { resting = false; nextSting(); });
+        t.after('rest', seconds * 1000 - STING_MS * 0.45 - 100, () => {
+          resting = false;
+          if (queue.length) nextSting();   // a read may have emptied it meanwhile
+        });
       });
     }
 
@@ -985,12 +983,12 @@
         if (!list.length) { reset(); return; }
         drawScore(view.head);
         stage.classList.add('filled');
-        const there = new Set(list.map(v => v.id));
-        const cut = sting && !there.has(sting.id);   // its note left: so does the banner
+        const done = doneIds(list);
+        const cut = sting && !done.has(sting.id);   // its note left or went back to work
         if (cut) endSting();
         slot.set(list, list);
         if (cut) slot.show(slot.current().id);
-        queue = queue.filter(id => there.has(id)).concat(fresh.map(v => v.id));
+        queue = queue.filter(id => done.has(id)).concat(fresh.map(v => v.id));
         if (queue.length && !sting && !resting) nextSting();
       },
       refit() { if (list.length) slot.refit(); },
@@ -1041,15 +1039,15 @@
     function drawTag(variants) {
       tag.textContent = '';
       tag.hidden = !variants;
-      fitCounts(variants || [], v => {
+      // The longest variant that fits, on one line or two.
+      for (const v of variants || []) {
         for (const lines of [[[v.crew, ...v.attn].join(' · ')], [v.crew, v.attn.join(' · ')]]) {
           tag.textContent = '';
           tag.append(el('b', '', v.title));
           for (const text of lines.filter(Boolean)) tag.append(el('span', '', text));
-          if ([...tag.children].every(c => widthOf(c) <= TAG_MAX)) return true;
+          if ([...tag.children].every(c => widthOf(c) <= TAG_MAX)) return;
         }
-        return false;
-      });
+      }
     }
 
     function quote(v) {
@@ -1103,12 +1101,9 @@
     }
 
     function nextFlash() {
-      let v;
-      while (queue.length && !v) {
-        const id = queue.shift();
-        v = list.find(x => x.id === id);
-      }
-      if (!v) return false;
+      const id = queue.shift();
+      const v = list.find(x => x.id === id);
+      if (!v) return;
       const node = el('div', 'flash'), bg = el('div', 'bg'), tx = el('div', 'tx'), room = el('div', 'window');
       const words = line(v);
       room.append(words);
@@ -1134,7 +1129,6 @@
         dropFlash();
         nextFlash();
       });
-      return true;
     }
 
     function tellTime() {
@@ -1163,13 +1157,14 @@
         drawTag(view.head);
         tellTime();
         stage.classList.add('filled');
-        const cut = flash && !list.some(v => sameSentence(v, flash.v));
+        const done = doneIds(list);
+        const cut = flash && !list.some(v => done.has(v.id) && sameSentence(v, flash.v));
         if (cut) dropFlash();
         const leads = list.filter(v => has(LEADS, v.state));
         slot.set(leads.length ? leads : list, list);
         if (cut) slot.show(slot.current().id);
         drawTape();
-        queue = queue.concat(fresh.map(v => v.id));
+        queue = queue.filter(id => done.has(id)).concat(fresh.map(v => v.id));
         if (queue.length && !flash) nextFlash();
       },
       refit() {
@@ -1195,7 +1190,7 @@
   let movement = crawl;
   let styleLink = null;
   let latest = { head: null, items: [], expired: [] };
-  let seenDone = null;      // ids already celebrated; null until the first view is drawn
+  let seenDone = null;      // ids celebrated and not drawn in another state since; null until a view is drawn
   let started = false;
   let loading = false;
 
@@ -1277,7 +1272,10 @@
       const done = latest.items.filter(v => v.state === 'done');
       const fresh = seenDone === null ? [] : done.filter(v => !seenDone.has(v.id));
       seenDone = seenDone || new Set();
-      for (const v of done) seenDone.add(v.id);
+      // Forgotten only when drawn in another state: a feed that drops out for a read repeats no banner.
+      for (const v of latest.items) {
+        if (v.state === 'done') seenDone.add(v.id); else seenDone.delete(v.id);
+      }
       movement.render(latest, fresh);
     } catch (e) {
       lastSignature = '';

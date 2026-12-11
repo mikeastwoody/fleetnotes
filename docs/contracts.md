@@ -48,7 +48,7 @@ A theme is `fleetnotes/overlay/themes/<id>/`, with `manifest.json`, `theme.css` 
 | `motion` | `crawl` (the continuous ticker), `flip` (one note at a time) or `headline` (a headline above, a tape below). |
 | `colors` | Optional: `accent`, `accent-dark`, `accent-light`, each `#rrggbb`; the style sheet reads them as `--accent` and so on. |
 | `seconds` | `flip`: how long a note stays, 3 to 10. A longer sentence stays until it has been read to its end. |
-| `speed` | `crawl` and `headline`: pixels per second, 20 to 240. `?speed=` wins over it. |
+| `speed` | `headline`: pixels per second of the tape, 20 to 240. `?speed=` wins over it. |
 | `fonts` | The faces to load before the theme shows, as CSS font shorthands such as `700 40px 'FN Barlow'`. |
 
 The `notes` theme is built into the overlay page, so the page draws it without loading anything of its folder.

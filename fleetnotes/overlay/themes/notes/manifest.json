@@ -1,5 +1,4 @@
 {
   "name": "Sticky notes: one continuous ticker (the default)",
-  "motion": "crawl",
-  "speed": 60
+  "motion": "crawl"
 }

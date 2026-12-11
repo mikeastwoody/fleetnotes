@@ -1,5 +1,5 @@
-"""Tests for ``fleetnotes serve`` (fleetnotes.server): the overlay and its two
-JSON files over HTTP, and nothing else.
+"""Tests for ``fleetnotes serve`` (fleetnotes.server): the overlay, its JSON
+files and its themes over HTTP, and nothing else.
 
 A real server on 127.0.0.1 (a free port) serves a temp output folder that
 also holds private-looking decoys (rules, salt, config): none may be served.
