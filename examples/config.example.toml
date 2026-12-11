@@ -3,7 +3,7 @@
 # below are the defaults unless the comment says otherwise. No secrets go
 # here: fleetnotes needs none.
 
-# Where the overlay's two public files (notes.json, fleet.json) are written.
+# Where the overlay's public files (notes.json, fleet.json, theme.json) are written.
 # `fleetnotes serve` serves them; anything you put here may end up on stream.
 # output_dir = "~/.local/share/fleetnotes/public"
 

@@ -40,7 +40,13 @@ fleetnotes = "fleetnotes.cli:run"
 packages = ["fleetnotes", "fleetnotes.harness"]
 
 [tool.setuptools.package-data]
-fleetnotes = ["overlay/*.html"]
+fleetnotes = [
+    "overlay/*.html",
+    "overlay/themes/*/manifest.json",
+    "overlay/themes/*/theme.css",
+    "overlay/themes/*/art/*",
+    "overlay/themes/*/fonts/*",
+]
 
 [tool.setuptools.dynamic]
 version = { attr = "fleetnotes.__version__" }

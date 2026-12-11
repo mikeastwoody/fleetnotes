@@ -1,6 +1,6 @@
 """Captain's notes, public-text checks and the private rules file.
 
-Two public JSON files feed the overlay (fleetnotes.html). Both live in the
+The overlay (fleetnotes.html) reads public JSON files. They live in the
 output folder, which ``fleetnotes serve`` serves over HTTP, so they only ever
 hold public text:
 
@@ -9,6 +9,8 @@ hold public text:
     fleet.json  what your coding agents are doing (Infinitary, Firstmate,
                 Claude Code, Herdr), written by ``fleetnotes fleet watch``
                 (contract fleetnotes-feed.v2, built in fleetnotes.fleet)
+    theme.json  the chosen theme, written by ``fleetnotes theme <id>``
+                (contract fleetnotes-theme.v1, built in fleetnotes.themes)
 
 The privacy rules live in a private file (``rules_file``, mode 600 because
 it names private projects and task and session ids). Without ``project``
@@ -400,7 +402,7 @@ def visible_manual(notes: list[ManualNote], now: float) -> list[ManualNote]:
 class NoteStore:
     """Files of fleetnotes: manual notes, fleet feed, rules file and salt.
 
-    ``output_dir`` holds the two public JSON files; ``state_dir`` (private)
+    ``output_dir`` holds the public JSON files; ``state_dir`` (private)
     holds the lock, the salt of the task keys and the private copy of the
     ``off`` switch.
     """

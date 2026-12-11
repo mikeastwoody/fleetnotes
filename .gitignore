@@ -15,6 +15,7 @@ rules.conf
 !examples/*.conf
 notes.json
 fleet.json
+theme.json
 salt
 off
 *.lock

@@ -1,5 +1,5 @@
-"""Tests for ``fleetnotes serve`` (fleetnotes.server): the overlay and its two
-JSON files over HTTP, and nothing else.
+"""Tests for ``fleetnotes serve`` (fleetnotes.server): the overlay, its JSON
+files and its themes over HTTP, and nothing else.
 
 A real server on 127.0.0.1 (a free port) serves a temp output folder that
 also holds private-looking decoys (rules, salt, config): none may be served.
@@ -21,6 +21,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from fleetnotes.server import OVERLAY_FILENAME, make_server, overlay_path
+from fleetnotes.themes import THEMES_DIR
 
 OVERLAY = b"<!DOCTYPE html><title>test overlay</title><p>kumquat-overlay</p>\n"
 NOTES = b'{"schema": "fleetnotes-notes.v1", "off": false, "notes": []}'
@@ -103,6 +104,28 @@ class ServerTest(unittest.TestCase):
         finally:
             os.remove(feed)
         self.assertEqual(self.request("GET", "/fleet.json")[0], 404)  # read on every request
+
+    # Intent: the server answers a closed list, the packaged themes' files among it.
+    def test_the_chosen_theme_and_the_themes_files(self):
+        self.assertEqual(self.request("GET", "/theme.json")[0], 404)   # none chosen
+        for path, kind in (("/themes/sports/manifest.json", "application/json"),
+                           ("/themes/sports/theme.css?t=1", "text/css; charset=utf-8"),
+                           ("/themes/sports/fonts/BarlowCondensed-700.woff2", "font/woff2"),
+                           ("/themes/markets/art/panel.svg", "image/svg+xml"),
+                           ("/themes/markets/fonts/OFL.txt", "text/plain; charset=utf-8")):
+            with self.subTest(path=path):
+                status, headers, body = self.request("GET", path)
+                self.assertEqual((status, headers["content-type"]), (200, kind))
+                with open(os.path.join(THEMES_DIR, *path.split("?")[0].split("/")[2:]), "rb") as f:
+                    self.assertEqual(body, f.read())
+
+    def test_nothing_else_of_the_themes_is_served(self):
+        for path in ("/themes", "/themes/", "/themes/sports", "/themes/sports/", "/themes/sports/fonts/",
+                     "/themes/sports/../../../server.py", "/themes/sports/fonts/../../notes/theme.css",
+                     "/themes/%73ports/theme.css", "/themes/sports/art/missing.svg", "/themes.py",
+                     "/server.py", "/overlay/themes/sports/theme.css"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request("GET", path)[0], 404)
 
     def test_nothing_else_is_served(self):
         for path in ("/rules.conf", "/../x", "/notes.json/..", "/salt", "/config.toml", "/x",

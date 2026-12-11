@@ -5,7 +5,7 @@ The file is ``$FLEETNOTES_CONFIG``, else ``$XDG_CONFIG_HOME/fleetnotes/config.to
 with the defaults below, and the fleet feed reads the agent harnesses found on
 this computer but publishes nothing until the rules file allows a project::
 
-    output_dir = "~/.local/share/fleetnotes/public"  # the overlay's two JSON files
+    output_dir = "~/.local/share/fleetnotes/public"  # the overlay's public JSON files
     state_dir  = "~/.local/state/fleetnotes"         # lock, salt, private copy of `off`
     rules_file = "rules.conf"                        # private fleet rules (next to this file)
     blocked_phrases = ["Billing", "Admin console"]   # extra phrases no public text may hold

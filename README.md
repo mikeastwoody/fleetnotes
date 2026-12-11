@@ -6,7 +6,7 @@ Sticky notes for your live stream, and an optional ticker of what your coding ag
 
 <sub>The demo uses made-up notes and projects.</sub>
 
-fleetnotes draws a strip of sticky notes in your streaming software (any app with a browser source, such as OBS) that scrolls like a TV news ticker. It has two parts:
+fleetnotes draws a strip of sticky notes in your streaming software (any app with a browser source, such as OBS) that scrolls like a TV news ticker, or, with another [theme](#themes), looks like a sports or a markets newscast. It has two parts:
 
 - **Captain's notes.** Short notes you type in a terminal: one pinned note ("Today: building the sync engine") and one temporary note ("Back in 5"). They need nothing else.
 - **Fleet notes (optional).** If you run coding agents, the strip also shows who is doing what, such as "Lighthouse · the chat bot answers questions — validating · CI", with an anonymous header like "FIRSTMATE · 7 crewmates · 1 waiting" or "AGENTS · 9 at work · 1 waiting". Nothing about a project is shown until you allow that project, and every text passes a blocklist first.
@@ -34,9 +34,28 @@ In OBS, add a **Browser** source:
 - Width `968`, height `132`
 - Tick **Shutdown source when not visible**
 
-The note appears within five seconds. To change the scrolling speed, add `?speed=120` to the URL (20 to 240 pixels per second; the default is 60).
+The note appears within five seconds. To change the scrolling speed, add `?speed=120` to the URL (20 to 240 pixels per second; the default is 60, and 70 for the markets tape).
 
 To show the overlay in Spanish, add `?lang=es` (with a speed too: `?speed=120&lang=es`). The phrases, the header and the ages change, for example "El secondmate de Driftwood · Slack integration — espera al capitán · 4 min", "Lighthouse · Codex en Herdr — en marcha" and "AGENTES · 9 en marcha · 1 espera". Your notes and the task labels are shown as you wrote them. Without the parameter, or with any other value, the overlay is in English.
+
+## Themes
+
+Three designs for the same notes, in the same 968×132 browser source:
+
+```sh
+fleetnotes theme            # the themes, the chosen one marked with *
+fleetnotes theme sports     # an open overlay changes within 5 s; OBS needs no change
+```
+
+| Theme | What it looks like |
+|---|---|
+| `notes` | The sticky notes in one continuous ticker. The default. |
+| `sports` | A sports newscast: one note at a time, with its state on a slanted block, the fleet's counts as a scoreboard and a bar that fills while the note is up. A note just done comes in behind a "DONE!" banner. |
+| `markets` | A markets newscast: a headline turns through your notes and what is waiting, stuck or done (every note when nothing is), a tape below carries them all, with the local time at the right. |
+
+To give one browser source its own theme, whatever you choose in the terminal, add `?theme=sports` to its URL.
+
+A theme only changes how the notes look. What reaches the screen is decided the same way in all three: a note you remove, a project you deny or `fleetnotes off` leaves at the overlay's next read, and a sentence too wide for its place scrolls to its end before it leaves. A theme is a folder of style, art and fonts in [`fleetnotes/overlay/themes`](fleetnotes/overlay/themes), never code.
 
 ## Captain's notes
 
@@ -142,7 +161,7 @@ Everything works without a config file: the captain's notes use the defaults bel
 
 | Key | Default | What it is |
 |---|---|---|
-| `output_dir` | `~/.local/share/fleetnotes/public` | The two public JSON files the overlay reads |
+| `output_dir` | `~/.local/share/fleetnotes/public` | The public JSON files the overlay reads |
 | `state_dir` | `~/.local/state/fleetnotes` | Private files: lock, salt, the `off` switch |
 | `rules_file` | `rules.conf` next to the config | Private fleet rules |
 | `blocked_phrases` | none | Extra phrases no public text may contain |
@@ -160,10 +179,10 @@ Everything works without a config file: the captain's notes use the defaults bel
 
 ## Safety notes
 
-- `fleetnotes serve` listens on `127.0.0.1` and answers only the overlay and its two JSON files. It never serves the rest of any folder.
+- `fleetnotes serve` listens on `127.0.0.1` and answers only the overlay, its three JSON files and the files of its themes. It never serves the rest of any folder.
 - The overlay inserts every text as plain text, never as HTML, and accepts only the fields of its [file contracts](docs/contracts.md).
 - The CLI shows your home folder as `~`, and the watcher's log has counts, harness names and rule names only, never titles, labels or ids.
-- The overlay loads the Space Grotesk and JetBrains Mono fonts from Google Fonts. Without a network connection it falls back to system fonts.
+- The overlay loads the Space Grotesk and JetBrains Mono fonts of the `notes` theme from Google Fonts. Without a network connection it falls back to system fonts. The `sports` and `markets` themes ship their own fonts (Barlow Condensed and IBM Plex, under the SIL Open Font License).
 - Your streaming software shows whatever is in `output_dir`. Do not point it at a folder that holds anything else.
 
 ## Using it from your own tools
@@ -176,7 +195,7 @@ from fleetnotes.cli import main
 main(["fleet", "watch"], should_stop=lambda: not stream_is_live(), on_air=stream_is_live)
 ```
 
-`fleetnotes.notes.NoteStore` and `fleetnotes.fleet.build_feed` are the pieces underneath. The two JSON files are documented in [docs/contracts.md](docs/contracts.md).
+`fleetnotes.notes.NoteStore` and `fleetnotes.fleet.build_feed` are the pieces underneath. The JSON files are documented in [docs/contracts.md](docs/contracts.md).
 
 ## Development
 
@@ -196,4 +215,4 @@ fleetnotes is not affiliated with Infinitary, Firstmate, Claude Code or Herdr. I
 
 ## License
 
-[MIT](LICENSE). The license covers the code. It does not grant any right to the author's name, brand or logos.
+[MIT](LICENSE). The license covers the code. It does not grant any right to the author's name, brand or logos. The fonts in the themes keep their own license, the `OFL.txt` beside them.

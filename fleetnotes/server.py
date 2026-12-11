@@ -1,8 +1,10 @@
-"""``fleetnotes serve``: the overlay and its two JSON files over HTTP, nothing else.
+"""``fleetnotes serve``: the overlay, its JSON files and its themes over HTTP, nothing else.
 
-Exactly three paths answer: ``/`` (and ``/fleetnotes.html``) with the overlay,
-``/notes.json`` and ``/fleet.json`` from the output folder. Anything else is
-a 404, so the rest of that folder (and the rest of the disk) is never served.
+A closed list of paths answers: ``/`` (and ``/fleetnotes.html``) with the
+overlay, ``/notes.json``, ``/fleet.json`` and ``/theme.json`` from the output
+folder, and the files of the packaged themes, listed when the server starts.
+Anything else is a 404, so the rest of that folder (and the rest of the disk)
+is never served.
 It listens on 127.0.0.1 by default: only the streaming software on this
 computer needs it.
 """
@@ -15,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 from fleetnotes.notes import FLEET_FILENAME, MANUAL_FILENAME
+from fleetnotes.themes import THEME_FILENAME, theme_files
 
 OVERLAY_FILENAME = "fleetnotes.html"
 
@@ -64,13 +67,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def make_server(host: str, port: int, output_dir: str, overlay: str | None = None) -> ThreadingHTTPServer:
-    """A server for the overlay (``overlay``, default: the packaged one) and ``output_dir``'s JSON files."""
+    """A server for the overlay (``overlay``, default: the packaged one), ``output_dir``'s JSON files
+    and the packaged themes."""
     page = (overlay or overlay_path(), "text/html; charset=utf-8")
     routes = {
         "/": page,
         f"/{OVERLAY_FILENAME}": page,
         f"/{MANUAL_FILENAME}": (os.path.join(output_dir, MANUAL_FILENAME), "application/json"),
         f"/{FLEET_FILENAME}": (os.path.join(output_dir, FLEET_FILENAME), "application/json"),
+        f"/{THEME_FILENAME}": (os.path.join(output_dir, THEME_FILENAME), "application/json"),
+        **theme_files(),
     }
     server_class = ThreadingHTTPServer
     if ":" in host:

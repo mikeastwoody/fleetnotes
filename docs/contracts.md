@@ -1,8 +1,8 @@
 # File contracts
 
-The overlay reads two JSON files from the output folder every 5 seconds. Both are public by design: anything in them may appear on stream. Writers must use an atomic replace (write a temp file, then rename), as fleetnotes does.
+The overlay reads three JSON files from the output folder every 5 seconds. All are public by design: anything in them may appear on stream. Writers must use an atomic replace (write a temp file, then rename), as fleetnotes does.
 
-A reader must ignore a file whose `schema` it does not know. The overlay fails closed: an unreadable `notes.json` hides everything, and an unreadable, foreign or stale `fleet.json` hides the fleet notes.
+A reader must ignore a file whose `schema` it does not know. The overlay fails closed: an unreadable `notes.json` hides everything, and an unreadable, foreign or stale `fleet.json` hides the fleet notes. A missing or unreadable `theme.json` draws the `notes` theme.
 
 ## `notes.json` — `fleetnotes-notes.v1`
 
@@ -27,6 +27,31 @@ The captain's notes, written by `fleetnotes add`, `pin`, `rm`, `clear`, `off` an
 | `notes[].text` | One line, at most 90 wide (an emoji or wide character counts 2). Already checked against the blocklist. |
 | `notes[].pinned` | The overlay shows the newest pinned note and the newest temporary one. |
 | `notes[].expires` | UTC time when a temporary note stops showing; `null` for no expiry. |
+
+## `theme.json` — `fleetnotes-theme.v1`
+
+The chosen theme, written by `fleetnotes theme <id>`. There is none until you choose one.
+
+```json
+{"schema": "fleetnotes-theme.v1", "theme": "sports"}
+```
+
+An id that names no theme draws `notes`. A `?theme=` in the overlay's URL wins over this file.
+
+### Theme folders
+
+A theme is `fleetnotes/overlay/themes/<id>/`, with `manifest.json`, `theme.css` and optionally `art/` and `fonts/`. `fleetnotes serve` lists those files when it starts and serves only them, with these types: `.json`, `.css`, `.woff2`, `.svg`, `.webp`, `.txt`. A theme holds no code: its manifest picks one of the overlay's own movements, and the overlay alone decides which notes are drawn.
+
+| Key | Meaning |
+|---|---|
+| `name` | One line that `fleetnotes theme` prints. |
+| `motion` | `crawl` (the continuous ticker), `flip` (one note at a time) or `headline` (a headline above, a tape below). |
+| `colors` | Optional: `accent`, `accent-dark`, `accent-light`, each `#rrggbb`; the style sheet reads them as `--accent` and so on. |
+| `seconds` | `flip`: how long a note stays, 3 to 10. A longer sentence stays until it has been read to its end. |
+| `speed` | `headline`: pixels per second of the tape, 20 to 240. `?speed=` wins over it. |
+| `fonts` | The faces to load before the theme shows, as CSS font shorthands such as `700 40px 'FN Barlow'`. |
+
+The `notes` theme is built into the overlay page, so the page draws it without loading anything of its folder.
 
 ## `fleet.json` — `fleetnotes-feed.v2`
 
